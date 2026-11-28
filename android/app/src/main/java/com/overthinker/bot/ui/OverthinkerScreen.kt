@@ -68,6 +68,7 @@ fun OverthinkerScreen(
     onRestoreSpeechDefaults: () -> Unit,
     onIdlePersonalityChanged: (Boolean) -> Unit,
     onBatteryWarningThresholdChanged: (Int) -> Unit,
+    onTestBothVoices: () -> Unit,
     onExportDiagnostics: () -> Unit
 ) {
     var input by rememberSaveable { mutableStateOf("") }
@@ -102,6 +103,7 @@ fun OverthinkerScreen(
                     relativeYawDegrees = state.diagnostics.relativeYawDegrees,
                     onIdlePersonalityChanged = onIdlePersonalityChanged,
                     onBatteryWarningThresholdChanged = onBatteryWarningThresholdChanged,
+                    onTestBothVoices = onTestBothVoices,
                     onExportDiagnostics = onExportDiagnostics
                 )
                 Spacer(Modifier.height(13.dp))

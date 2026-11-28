@@ -48,6 +48,11 @@ data class ChatMessage(
     val speaker: ChatSpeaker,
     val text: String,
     val detail: String? = null,
+    val thoughts: List<String>? = null,
+    val reason: String? = null,
+    val innerMonologue: String? = null,
+    val emotion: String? = null,
+    val outcome: String? = null,
     val timestampMillis: Long = System.currentTimeMillis(),
     val isError: Boolean = false,
     val retryable: Boolean = false
@@ -73,6 +78,8 @@ data class OverthinkerUiState(
     val loading: Boolean = false,
     val speechEnabled: Boolean = false,
     val latestSpeech: String? = null,
+    val latestSpeechMonologue: String? = null,
+    val latestSpeechEmotion: String? = null,
     val latestResponseId: Long? = null,
     val diagnostics: RobotDiagnosticsState = RobotDiagnosticsState(),
     val idlePersonalityEnabled: Boolean = true
@@ -145,6 +152,7 @@ class OverthinkerViewModel(
     private var idleJob: Job? = null
     private var idleIndex = 0
     private var currentRobotContext: RobotContext? = null
+    private var lastSpeechResponseId: Long? = null
 
     val apiKeyConfigured: Boolean
         get() = com.overthinker.bot.BuildConfig.GEMINI_API_KEY.isNotBlank()
@@ -188,6 +196,13 @@ class OverthinkerViewModel(
 
     fun setSpeechEnabled(enabled: Boolean) {
         _state.value = _state.value.copy(speechEnabled = enabled)
+    }
+
+    @Synchronized
+    fun consumeResponseForSpeech(responseId: Long): Boolean {
+        if (lastSpeechResponseId?.let { responseId <= it } == true) return false
+        lastSpeechResponseId = responseId
+        return true
     }
 
     fun setIdlePersonalityEnabled(enabled: Boolean) {
@@ -442,12 +457,19 @@ class OverthinkerViewModel(
             confidence = response.confidence,
             innerMonologue = response.innerMonologue,
             latestSpeech = response.speech,
+            latestSpeechMonologue = response.innerMonologue,
+            latestSpeechEmotion = resolvedEmotion,
             latestResponseId = messageSequence
         )
         appendMessage(
             speaker = ChatSpeaker.ROBOT,
             text = response.speech,
-            detail = "${response.outcome} · ${response.commitment} · ${mode.label}"
+            detail = "${response.outcome} · ${response.commitment} · ${mode.label} · ${response.emotion}",
+            thoughts = response.thoughts,
+            reason = response.reason,
+            innerMonologue = response.innerMonologue,
+            emotion = response.emotion,
+            outcome = response.outcome
         )
         scheduleIdleMonologue()
     }
@@ -502,7 +524,12 @@ class OverthinkerViewModel(
         text: String,
         detail: String? = null,
         isError: Boolean = false,
-        retryable: Boolean = false
+        retryable: Boolean = false,
+        thoughts: List<String>? = null,
+        reason: String? = null,
+        innerMonologue: String? = null,
+        emotion: String? = null,
+        outcome: String? = null
     ) {
         messageSequence += 1
         _state.value = _state.value.copy(
@@ -511,6 +538,11 @@ class OverthinkerViewModel(
                 speaker = speaker,
                 text = text,
                 detail = detail,
+                thoughts = thoughts,
+                reason = reason,
+                innerMonologue = innerMonologue,
+                emotion = emotion,
+                outcome = outcome,
                 isError = isError,
                 retryable = retryable
             )
@@ -543,8 +575,6 @@ class OverthinkerViewModel(
             decision = "STOP",
             confidence = null,
             innerMonologue = "I stopped the local request. The physical stop path still needs its own verified connection.",
-            latestSpeech = "I cancelled the pending request. The physical STOP connection is not verified yet.",
-            latestResponseId = ++messageSequence,
             diagnostics = diagnostics().copy(
                 operatingState = stopResult.operatingState,
                 safetyVerdict = "REJECTED — ESP32 STOP TRANSPORT UNVERIFIED",

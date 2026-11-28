@@ -70,6 +70,21 @@ class OverthinkerSafetyTest {
     }
 
     @Test
+    fun acceptsNullAndPermittedBlockedByValues() {
+        listOf("OBSTACLE", "STALE_SCAN", "UNSUPPORTED_ACTION", "UNSAFE_REQUEST").forEach { value ->
+            val response = validator.parseAndValidate(
+                validJson().replace("\"blocked_by\":null", "\"blocked_by\":\"$value\""),
+                expectedScanId = "SIM-0001",
+                allowedActions = setOf("FORWARD", "STOP"),
+                scanUsable = true
+            )
+            assertEquals(value, response.blockedBy)
+        }
+
+        assertRejected(validJson().replace("\"blocked_by\":null", "\"blocked_by\":\"OTHER\""))
+    }
+
+    @Test
     fun rejectsTooManySpeechWordsAndWrongThoughtCount() {
         val longSpeech = (1..46).joinToString(" ") { "word" }
         assertRejected(validJson().replace("Spoken response", longSpeech))

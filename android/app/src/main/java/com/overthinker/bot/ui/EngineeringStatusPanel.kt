@@ -38,6 +38,7 @@ fun EngineeringStatusPanel(
     relativeYawDegrees: Float?,
     onIdlePersonalityChanged: (Boolean) -> Unit,
     onBatteryWarningThresholdChanged: (Int) -> Unit,
+    onTestBothVoices: () -> Unit,
     onExportDiagnostics: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -120,6 +121,11 @@ fun EngineeringStatusPanel(
                     lineHeight = 10.sp
                 )
             }
+            FilterChip(
+                selected = false,
+                onClick = onTestBothVoices,
+                label = { Text("TEST BOTH VOICES", fontSize = 8.sp) }
+            )
             FilterChip(
                 selected = false,
                 onClick = onExportDiagnostics,

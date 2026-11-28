@@ -13,6 +13,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import android.widget.Toast
@@ -58,6 +62,21 @@ class OverthinkerActivity : ComponentActivity() {
                 }
             }
         }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                overthinkerViewModel.state.collect { state ->
+                    val responseId = state.latestResponseId ?: return@collect
+                    if (overthinkerViewModel.consumeResponseForSpeech(responseId) && state.speechEnabled) {
+                        speechManager.speakResponse(
+                            responseId = responseId,
+                            speech = state.latestSpeech.orEmpty(),
+                            emotion = state.latestSpeechEmotion ?: state.emotion,
+                            innerMonologue = state.latestSpeechMonologue
+                        )
+                    }
+                }
+            }
+        }
         setContent {
             val viewModel: OverthinkerViewModel = viewModel()
             val state by viewModel.state.collectAsStateWithLifecycle()
@@ -70,14 +89,6 @@ class OverthinkerActivity : ComponentActivity() {
                 viewModel.updateRelativeYaw(
                     orientation.relativeYaw.takeIf { imuManager.isAvailable }
                 )
-            }
-
-            LaunchedEffect(state.latestResponseId, state.emotion) {
-                if (state.latestResponseId != null && state.speechEnabled) {
-                    state.latestSpeech?.let { speech ->
-                        speechManager.speakSpeechFieldOnly(speech, state.emotion)
-                    }
-                }
             }
 
             MaterialTheme(
@@ -97,8 +108,14 @@ class OverthinkerActivity : ComponentActivity() {
                     speechStatus = speechStatus,
                     speechSettings = speechSettings,
                     phoneBattery = phoneBattery,
-                    onSubmit = viewModel::submit,
-                    onRetry = viewModel::retry,
+                    onSubmit = { message ->
+                        speechManager.stop()
+                        viewModel.submit(message)
+                    },
+                    onRetry = {
+                        speechManager.stop()
+                        viewModel.retry()
+                    },
                     onModeSelected = viewModel::setMode,
                     onScenarioSelected = viewModel::setScenario,
                     onSpeechEnabledChanged = { enabled ->
@@ -108,6 +125,7 @@ class OverthinkerActivity : ComponentActivity() {
                     onSpeechPitchChanged = speechManager::setPitch,
                     onSpeechRateChanged = speechManager::setSpeechRate,
                     onSpeechVoiceSelected = speechManager::selectVoice,
+                    onTestBothVoices = speechManager::testBothVoices,
                     onTestVoice = speechManager::testVoice,
                     onRestoreSpeechDefaults = speechManager::restoreDefaults,
                     onIdlePersonalityChanged = viewModel::setIdlePersonalityEnabled,
@@ -129,6 +147,7 @@ class OverthinkerActivity : ComponentActivity() {
 
     override fun onStop() {
         overthinkerViewModel.setAppVisible(false)
+        speechManager.stop()
         imuManager.stop()
         phoneBatteryMonitor.stop()
         super.onStop()

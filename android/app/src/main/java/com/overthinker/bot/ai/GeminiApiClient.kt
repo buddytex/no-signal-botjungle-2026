@@ -230,19 +230,23 @@ class GeminiApiClient(
             add("commitment", enumProperty(listOf("SHORT", "NORMAL", "LONG")))
             add("confidence", JsonObject().apply { addProperty("type", "number") })
             add("blocked_by", JsonObject().apply {
-                add("type", JsonArray().apply {
-                    add("string")
-                    add("null")
-                })
+                addProperty("type", "string")
+                addProperty("nullable", true)
                 add("enum", JsonArray().apply {
-                    listOf("OBSTACLE", "STALE_SCAN", "UNSUPPORTED_ACTION", "UNSAFE_REQUEST", null)
-                        .forEach { value -> if (value == null) add(com.google.gson.JsonNull.INSTANCE) else add(value) }
+                    listOf("OBSTACLE", "STALE_SCAN", "UNSUPPORTED_ACTION", "UNSAFE_REQUEST")
+                        .forEach(::add)
                 })
             })
             add("speech", stringProperty())
             add("inner_monologue", stringProperty())
         })
         add("required", JsonArray().apply {
+            listOf(
+                "scan_id", "emotion", "thoughts", "reason", "outcome", "decision",
+                "commitment", "confidence", "blocked_by", "speech", "inner_monologue"
+            ).forEach(::add)
+        })
+        add("propertyOrdering", JsonArray().apply {
             listOf(
                 "scan_id", "emotion", "thoughts", "reason", "outcome", "decision",
                 "commitment", "confidence", "blocked_by", "speech", "inner_monologue"

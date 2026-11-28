@@ -20,6 +20,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -231,11 +235,14 @@ fun ConversationPanel(
     loading: Boolean,
     onRetry: () -> Unit
 ) {
+    val latestResponseId = messages.lastOrNull {
+        it.speaker == ChatSpeaker.ROBOT && it.hasOverthinkingDetails()
+    }?.id
     Column {
         SectionLabel("CONVERSATION", if (loading) "THINKING..." else "SESSION HISTORY")
         Spacer(Modifier.height(9.dp))
         messages.forEach { message ->
-            ChatBubble(message, onRetry)
+            ChatBubble(message, onRetry, isLatestResponse = message.id == latestResponseId)
             Spacer(Modifier.height(8.dp))
         }
         if (loading) {
@@ -262,8 +269,12 @@ fun ConversationPanel(
 }
 
 @Composable
-private fun ChatBubble(message: ChatMessage, onRetry: () -> Unit) {
+private fun ChatBubble(message: ChatMessage, onRetry: () -> Unit, isLatestResponse: Boolean) {
     val isUser = message.speaker == ChatSpeaker.USER
+    val hasOverthinkingDetails = message.hasOverthinkingDetails()
+    var detailsExpanded by rememberSaveable(message.id, isLatestResponse) {
+        mutableStateOf(isLatestResponse)
+    }
     val accent = when {
         message.isError -> Amber
         isUser -> Cyan
@@ -291,10 +302,45 @@ private fun ChatBubble(message: ChatMessage, onRetry: () -> Unit) {
                 letterSpacing = 1.sp
             )
             Spacer(Modifier.height(5.dp))
-            Text(message.text, color = White, fontSize = 13.sp, lineHeight = 19.sp)
+            Text(
+                message.text,
+                color = White,
+                fontSize = if (message.speaker == ChatSpeaker.ROBOT) 14.sp else 13.sp,
+                lineHeight = 20.sp,
+                fontWeight = if (message.speaker == ChatSpeaker.ROBOT) FontWeight.Medium else FontWeight.Normal
+            )
             message.detail?.let {
                 Spacer(Modifier.height(6.dp))
                 Text(it, color = Muted, fontSize = 8.sp, letterSpacing = .65.sp)
+            }
+            if (hasOverthinkingDetails) {
+                Spacer(Modifier.height(9.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { detailsExpanded = !detailsExpanded }
+                        .padding(vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (detailsExpanded) "▼ MY OVERTHINKING" else "▶ MY OVERTHINKING",
+                        color = Cyan,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = .6.sp
+                    )
+                    Text(
+                        if (detailsExpanded) "COLLAPSE" else "EXPAND",
+                        color = Muted,
+                        fontSize = 8.sp,
+                        letterSpacing = .5.sp
+                    )
+                }
+                if (detailsExpanded) {
+                    Spacer(Modifier.height(4.dp))
+                    OverthinkingDetails(message)
+                }
             }
             if (message.retryable) {
                 Spacer(Modifier.height(8.dp))
@@ -315,6 +361,78 @@ private fun ChatBubble(message: ChatMessage, onRetry: () -> Unit) {
         }
     }
 }
+
+@Composable
+private fun OverthinkingDetails(message: ChatMessage) {
+    val stageLabels = listOf(
+        "01 — OBSERVATION",
+        "02 — SUSPICION",
+        "03 — ABSURD CONNECTION",
+        "04 — ESCALATION"
+    )
+    Column(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp))
+            .background(Panel)
+            .border(1.dp, Line, RoundedCornerShape(13.dp))
+            .padding(11.dp),
+        verticalArrangement = Arrangement.spacedBy(11.dp)
+    ) {
+        message.thoughts.orEmpty().filter(String::isNotBlank).forEachIndexed { index, thought ->
+            Column {
+                Text(
+                    stageLabels.getOrElse(index) { "0${index + 1} — INVESTIGATION" },
+                    color = Cyan,
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = .55.sp
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(thought.trim(), color = White, fontSize = 12.sp, lineHeight = 17.sp)
+            }
+        }
+        message.reason?.takeIf(String::isNotBlank)?.let { reason ->
+            Column(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp))
+                    .background(PanelRaised)
+                    .border(1.dp, Cyan.copy(alpha = .22f), RoundedCornerShape(11.dp))
+                    .padding(10.dp)
+            ) {
+                Text(
+                    "05 — THE BIG REVELATION",
+                    color = Cyan,
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = .55.sp
+                )
+                Spacer(Modifier.height(5.dp))
+                Text(reason.trim(), color = White, fontSize = 12.sp, lineHeight = 17.sp)
+            }
+        }
+        message.innerMonologue?.takeIf(String::isNotBlank)?.let { monologue ->
+            Column(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp))
+                    .background(androidx.compose.ui.graphics.Color(0xFF101820))
+                    .border(1.dp, Line, RoundedCornerShape(11.dp))
+                    .padding(10.dp)
+            ) {
+                Text(
+                    "[ INNER MONOLOGUE ]",
+                    color = Muted,
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = .55.sp
+                )
+                Spacer(Modifier.height(5.dp))
+                Text("“${monologue.trim()}”", color = White, fontSize = 11.sp, lineHeight = 16.sp)
+            }
+        }
+    }
+}
+
+private fun ChatMessage.hasOverthinkingDetails(): Boolean =
+    thoughts.orEmpty().any(String::isNotBlank) ||
+        !reason.isNullOrBlank() ||
+        !innerMonologue.isNullOrBlank()
 
 @Composable
 fun SectionLabel(title: String, tag: String) {

@@ -44,6 +44,7 @@ class GeminiApiRetryTest {
         )
 
         assertEquals("CONVERSE", result.outcome)
+        assertEquals("Consciousness is a complicated question.", result.innerMonologue)
         assertEquals(4, attempts.get())
         assertEquals(listOf(2_100L, 5_100L, 10_100L), delays)
         assertEquals(listOf(503, 503, 503), logs.map { it.first })
@@ -171,7 +172,58 @@ class GeminiApiRetryTest {
         val format = request.getAsJsonObject("response_format")
         assertEquals("text", format.get("type").asString)
         assertEquals("application/json", format.get("mime_type").asString)
-        assertEquals(11, format.getAsJsonObject("schema").getAsJsonArray("required").size())
+        val schema = format.getAsJsonObject("schema")
+        assertEquals("object", schema.get("type").asString)
+        assertEquals(
+            listOf(
+                "scan_id", "emotion", "thoughts", "reason", "outcome", "decision",
+                "commitment", "confidence", "blocked_by", "speech", "inner_monologue"
+            ),
+            schema.getAsJsonArray("required").map { it.asString }
+        )
+        assertEquals(
+            listOf(
+                "scan_id", "emotion", "thoughts", "reason", "outcome", "decision",
+                "commitment", "confidence", "blocked_by", "speech", "inner_monologue"
+            ),
+            schema.getAsJsonArray("propertyOrdering").map { it.asString }
+        )
+        assertEquals(
+            setOf(
+                "scan_id", "emotion", "thoughts", "reason", "outcome", "decision",
+                "commitment", "confidence", "blocked_by", "speech", "inner_monologue"
+            ),
+            schema.getAsJsonObject("properties").keySet()
+        )
+        val properties = schema.getAsJsonObject("properties")
+        assertEquals(
+            listOf("IDLE", "CURIOUS", "THINKING", "ANXIOUS", "CONFIDENT", "CONFUSED", "REGRETTING", "EXCITED", "SLEEPING"),
+            properties.getAsJsonObject("emotion").getAsJsonArray("enum").map { it.asString }
+        )
+        assertEquals(
+            listOf("PROCEED", "HESITATE", "RECONSIDER", "REFUSE", "CONVERSE"),
+            properties.getAsJsonObject("outcome").getAsJsonArray("enum").map { it.asString }
+        )
+        assertEquals(
+            listOf("STOP", "FORWARD", "BACKWARD", "LEFT", "RIGHT", "DO_NOTHING"),
+            properties.getAsJsonObject("decision").getAsJsonArray("enum").map { it.asString }
+        )
+        assertEquals(
+            listOf("SHORT", "NORMAL", "LONG"),
+            properties.getAsJsonObject("commitment").getAsJsonArray("enum").map { it.asString }
+        )
+        assertEquals("array", properties.getAsJsonObject("thoughts").get("type").asString)
+        assertEquals("string", properties.getAsJsonObject("thoughts").getAsJsonObject("items").get("type").asString)
+        assertEquals("number", properties.getAsJsonObject("confidence").get("type").asString)
+        val blockedBy = schema.getAsJsonObject("properties").getAsJsonObject("blocked_by")
+        assertEquals("string", blockedBy.get("type").asString)
+        assertEquals(true, blockedBy.get("nullable").asBoolean)
+        assertEquals(
+            listOf("OBSTACLE", "STALE_SCAN", "UNSUPPORTED_ACTION", "UNSAFE_REQUEST"),
+            blockedBy.getAsJsonArray("enum").map { it.asString }
+        )
+        assertFalse(blockedBy.has("type") && blockedBy.get("type").isJsonArray)
+        assertFalse(schema.has("additionalProperties"))
     }
 
     private fun clientFor(

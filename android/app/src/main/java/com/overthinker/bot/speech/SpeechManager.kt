@@ -2,9 +2,14 @@ package com.overthinker.bot.speech
 
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import android.util.Log
+import androidx.annotation.MainThread
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,6 +31,7 @@ data class SpeechSettingsState(
     val currentWordRange: IntRange? = null
 )
 
+@MainThread
 class SpeechManager(context: Context) : TextToSpeech.OnInitListener {
     private val appContext = context.applicationContext
     private val preferences = appContext.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
@@ -42,13 +48,38 @@ class SpeechManager(context: Context) : TextToSpeech.OnInitListener {
 
     private var preferredGoogleEngine = findGoogleEngine(appContext) != null
     private var fallbackAttempted = false
-    private var engine: TextToSpeech? = createEngine()
-    private var queuedSpeech: Pair<String, String>? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var queuedSpeech: PendingSpeech? = null
+    private var lastResponseId: Long? = null
     private var defaultVoiceId: String? = null
+    private val pauseToken = Any()
+    private val sequencer = ResponseSpeechSequencer(
+        speak = { text, utteranceId, flush ->
+            val queueMode = if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            engine?.speak(text, queueMode, null, utteranceId) == TextToSpeech.SUCCESS
+        },
+        stopPlayback = {
+            engine?.stop()
+            updateTalking(false, null)
+        },
+        schedule = { delayMillis, action ->
+            mainHandler.postAtTime(action, pauseToken, SystemClock.uptimeMillis() + delayMillis)
+        },
+        cancelScheduled = {
+            mainHandler.removeCallbacksAndMessages(pauseToken)
+        },
+        log = { Log.d(TTS_TAG, it) }
+    )
+    private var engine: TextToSpeech? = createEngine()
 
     override fun onInit(initStatus: Int) {
+        mainHandler.post { finishInitialization(initStatus) }
+    }
+
+    private fun finishInitialization(initStatus: Int) {
         if (_status.value == SpeechStatus.CLOSED) return
         if (initStatus != TextToSpeech.SUCCESS) {
+            Log.w(TTS_TAG, "Initialization failed code=$initStatus")
             if (preferredGoogleEngine && !fallbackAttempted) {
                 fallbackAttempted = true
                 preferredGoogleEngine = false
@@ -65,32 +96,43 @@ class SpeechManager(context: Context) : TextToSpeech.OnInitListener {
             _status.value = SpeechStatus.UNAVAILABLE
             return
         }
-        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {
-                updateTalking(true, null)
+        val listenerResult = tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) = dispatch(utteranceId) {
+                if (sequencer.onUtteranceStart(it)) updateTalking(true, null)
             }
 
-            override fun onDone(utteranceId: String?) {
-                updateTalking(false, null)
+            override fun onDone(utteranceId: String?) = dispatch(utteranceId) {
+                if (sequencer.onUtteranceDone(it)) updateTalking(false, null)
             }
 
-            override fun onError(utteranceId: String?) {
-                updateTalking(false, null)
+            override fun onError(utteranceId: String?) = dispatch(utteranceId) {
+                sequencer.onUtteranceError(it, null)
             }
 
-            override fun onRangeStart(
-                utteranceId: String?,
-                start: Int,
-                end: Int,
-                frame: Int
-            ) {
-                updateTalking(true, start until end)
+            override fun onError(utteranceId: String?, errorCode: Int) = dispatch(utteranceId) {
+                sequencer.onUtteranceError(it, errorCode)
             }
+
+            override fun onStop(utteranceId: String?, interrupted: Boolean) = dispatch(utteranceId) {
+                sequencer.onUtteranceError(it, TextToSpeech.STOPPED)
+            }
+
+            override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) =
+                dispatch(utteranceId) {
+                    if (sequencer.isCurrentUtterance(it)) updateTalking(true, start until end)
+                }
         })
+        if (listenerResult != TextToSpeech.SUCCESS) {
+            Log.w(TTS_TAG, "Listener registration failed code=$listenerResult")
+            _status.value = SpeechStatus.UNAVAILABLE
+            queuedSpeech = null
+            return
+        }
         val languageResult = tts.setLanguage(Locale.US)
         if (languageResult == TextToSpeech.LANG_MISSING_DATA ||
             languageResult == TextToSpeech.LANG_NOT_SUPPORTED
         ) {
+            Log.w(TTS_TAG, "English language setup failed code=$languageResult")
             _status.value = SpeechStatus.UNAVAILABLE
             queuedSpeech = null
             return
@@ -112,16 +154,29 @@ class SpeechManager(context: Context) : TextToSpeech.OnInitListener {
         preferences.edit().putString(PREF_VOICE, selectedVoice?.name).apply()
         _status.value = SpeechStatus.READY
         applyBaseSettings()
-        queuedSpeech?.let { (text, emotion) -> speakNow(text, emotion) }
+        queuedSpeech?.let(::startSpeech)
         queuedSpeech = null
     }
 
-    fun speakSpeechFieldOnly(speech: String, emotion: String) {
-        if (_status.value == SpeechStatus.INITIALIZING) {
-            queuedSpeech = speech to emotion
-        } else if (_status.value == SpeechStatus.READY) {
-            speakNow(speech, emotion)
-        }
+    fun speakResponse(
+        responseId: Long,
+        speech: String,
+        emotion: String,
+        innerMonologue: String? = null
+    ) {
+        if (lastResponseId?.let { responseId <= it } == true) return
+        lastResponseId = responseId
+        val narration = PendingSpeech(
+            responseId = responseId,
+            speech = speech,
+            emotion = emotion,
+            innerMonologue = innerMonologue
+        )
+        replaceSpeech(narration)
+    }
+
+    fun speakText(text: String, emotion: String) {
+        replaceSpeech(PendingSpeech(null, text, emotion, null))
     }
 
     fun setPitch(pitch: Float) {
@@ -159,24 +214,31 @@ class SpeechManager(context: Context) : TextToSpeech.OnInitListener {
     }
 
     fun testVoice() {
-        speakSpeechFieldOnly(
+        speakText(
             "Hello! I am OVERTHINKER. I am excited to meet you, although I have several questions about the meeting.",
             "CURIOUS"
         )
     }
 
+    fun testBothVoices() {
+        replaceSpeech(
+            PendingSpeech(
+                responseId = null,
+                speech = "Hello. I have completed my analysis.",
+                emotion = "",
+                innerMonologue = "Wait. Did I actually understand what I just said?"
+            )
+        )
+    }
+
     fun stop() {
-        queuedSpeech = null
-        engine?.stop()
-        updateTalking(false, null)
+        interruptCurrentNarration()
     }
 
     fun close() {
-        queuedSpeech = null
-        engine?.stop()
+        interruptCurrentNarration()
         engine?.shutdown()
         engine = null
-        updateTalking(false, null)
         _status.value = SpeechStatus.CLOSED
     }
 
@@ -197,19 +259,43 @@ class SpeechManager(context: Context) : TextToSpeech.OnInitListener {
         )
     }
 
-    private fun speakNow(text: String, emotion: String) {
-        val speech = text.trim().replace(Regex("\\s+"), " ")
-        if (speech.isEmpty()) return
+    private fun replaceSpeech(speech: PendingSpeech) {
+        if (_status.value == SpeechStatus.INITIALIZING) {
+            queuedSpeech = speech
+        } else if (_status.value == SpeechStatus.READY) {
+            startSpeech(speech)
+        }
+    }
 
-        val profile = emotionProfile(emotion)
+    private fun startSpeech(speech: PendingSpeech) {
+        if (_status.value != SpeechStatus.READY) return
+        val profile = emotionProfile(speech.emotion)
         val settings = _settings.value
         val pitch = (settings.pitch + profile.pitchOffset).coerceIn(MIN_PITCH, MAX_PITCH)
         val rate = (settings.speechRate + profile.rateOffset).coerceIn(MIN_RATE, MAX_RATE)
-        engine?.stop()
         engine?.setPitch(pitch)
         engine?.setSpeechRate(rate)
-        engine?.speak(speech, TextToSpeech.QUEUE_FLUSH, null, UTTERANCE_ID)
+        sequencer.speakResponse(speech.responseId, speech.speech, speech.innerMonologue)
     }
+
+    private fun dispatch(id: String?, action: (String) -> Unit) {
+        if (id == null) return
+        mainHandler.post {
+            if (_status.value == SpeechStatus.READY) action(id)
+        }
+    }
+
+    private fun interruptCurrentNarration() {
+        queuedSpeech = null
+        sequencer.interrupt()
+    }
+
+    private data class PendingSpeech(
+        val responseId: Long?,
+        val speech: String,
+        val emotion: String,
+        val innerMonologue: String?
+    )
 
     private fun emotionProfile(emotion: String): VoiceProfile =
         when (emotion.uppercase(Locale.ROOT)) {
@@ -239,12 +325,12 @@ class SpeechManager(context: Context) : TextToSpeech.OnInitListener {
         const val MIN_RATE = 0.7f
         const val MAX_RATE = 1.2f
 
+        private const val TTS_TAG = "OVERTHINKER_TTS"
         private const val GOOGLE_TTS_PACKAGE = "com.google.android.tts"
         private const val PREFERENCES_NAME = "overthinker_speech"
         private const val PREF_PITCH = "pitch"
         private const val PREF_RATE = "speech_rate"
         private const val PREF_VOICE = "voice"
-        private const val UTTERANCE_ID = "overthinker-speech"
 
         private fun findGoogleEngine(context: Context): String? {
             val intent = Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE)
