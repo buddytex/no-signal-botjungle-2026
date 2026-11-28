@@ -4,7 +4,7 @@
 
 OVERTHINKER is an Android companion for a small experimental robot. It is designed to feel like an analytical, sarcastic, curious character whose defining trait is thinking too much and doing too little.
 
-The app currently provides a Compose dashboard, Gemini conversation, personality modes, emotion-reactive robot face, inner monologue, Android text-to-speech, test scenarios, and app-side safety checks. It is **not a motor controller**. Physical movement is disabled; the current build has no verified ESP32 command or emergency-stop transport.
+The app provides a Compose dashboard, Gemini conversation, personality modes, an emotion-reactive face, inner monologue, Android text-to-speech, test scenarios, app-side safety checks, and an authenticated ESP32 bench client. It is **not an autonomous motor controller**. A physical demo requires explicit operator confirmation and the ESP32's existing typed command, lease, watchdog, and STOP protections; software STOP is not an independent hardware emergency stop.
 
 ## Application structure
 
@@ -49,11 +49,11 @@ The app requests `gemini-3.5-flash-lite` through the Gemini Interactions API. Re
 
 ## Simulation and safety
 
-Simulation fixtures include clear path, obstacles ahead/behind, stale or invalid scans, missing sensor data, and conversation-only context. Quick movement phrases are sent to the AI for testing and **never directly drive motors**.
+Simulation fixtures include clear path, obstacles ahead/behind, stale or invalid scans, missing sensor data, and conversation-only context. Quick movement phrases are sent to the AI for testing and **never directly drive motors**. Validated emotions select only predefined stationary performances; neither Gemini output nor food topics grant movement permission.
 
-The app starts `DISARMED`. The supervisor and local safety gate treat the AI response as an untrusted proposal and validate context and movement constraints. Physical movement is explicitly disabled in the active app configuration. A local STOP cancels pending AI work and invalidates Android-side proposals; it cannot physically stop a robot without a separately verified hardware channel.
+The app starts `DISARMED`. The supervisor and local safety gate treat AI responses as untrusted proposals. The separate bench panel requires a user-confirmed demo, verifies the paired ESP32 identity and signed telemetry, and sends only typed protocol actions. PANIC_SHIVER runs continuously under the ESP32 heartbeat lease until stopped or interrupted; movement checks are explicitly for a securely lifted chassis. A local STOP cancels pending AI/performance work and requests ESP32 neutral PWM when paired, but a physical power cutoff remains necessary.
 
-The app-side state machine and safety checks are scaffolding, not a certified safety system. Independent hardware interlocks, a verified emergency stop, command acknowledgement/expiry/watchdog behavior, robot geometry, and calibrated sensor clearances are required before physical operation.
+The app-side state machine and safety checks are not a certified safety system. Independent hardware interlocks, a verified emergency stop, robot geometry, and calibrated sensor clearances are required before physical operation.
 
 ## Hardware status
 
@@ -65,9 +65,11 @@ To prepare for later testing, use a compatible USB OTG adapter, connect the sens
 
 ### ESP32
 
-An experimental four-wheel controller sketch is retained in `../esp32/firmware/overthinker_robot_controller.ino`. It is not integrated with the Android app, and its communication, actuator behavior, emergency-stop behavior, and watchdog have not been verified. It is not a production-ready or safety-validated control system. The app has no ESP32 transport, so AI proposals and quick commands cannot reach motors. No Android-driven physical robot movement has been implemented or tested.
+The PlatformIO/ESP-IDF bench controller and Android protocol are documented in [`../overthinker_motor_mapper/README.md`](../overthinker_motor_mapper/README.md). Pairing secrets are stored using Android Keystore; authenticated requests and status responses use HMAC proofs. Commands are constrained to the existing motor mixer and explicit bench authorization. PWM neutral telemetry is controller output state, not measured wheel motion.
 
-The sketch reads Wi-Fi and OTA credentials from a local `overthinker_secrets.h`, which is ignored by Git. Start from `overthinker_secrets.example.h` and configure it only on a trusted development setup. Do not commit credentials or connect the prototype controller to a shared/untrusted network.
+The separate Arduino sketch in `../esp32/firmware/overthinker_robot_controller.ino` remains experimental and is not the Android bench protocol. Its Wi-Fi and OTA credentials belong in local-only configuration. Do not commit credentials or connect either prototype controller to an untrusted network.
+
+The PlatformIO firmware samples the rear ultrasonic sensor on Echo GPIO32 and Trigger GPIO33 and includes signed status fields for range, validity, wall threshold, reading age, and sensor error. The sensor model, Echo voltage, divider/level-shifter, mounting, chassis footprint, offset, latency, and stopping margin have not been verified. **Do not connect Echo until its output voltage is verified; ESP32 GPIO is not 5 V tolerant. Physical wall approach remains disabled**, and no physical reading or safe stopping distance is claimed.
 
 ### Sensors and voice
 
@@ -94,16 +96,18 @@ The installed app identity is `OVERTHINKER` / `com.overthinker.bot`. Internet ac
 
 ## Implemented versus planned
 
-**Implemented:** Compose dashboard and expressive animated face; chat and inner monologue; personality modes; Gemini request/response validation and retry handling; simulation fixtures; defensive app-side safety/state logic; Android TTS; phone IMU and battery monitors; retained X2 USB driver and scan classifier.
+**Implemented:** Compose dashboard and expressive animated face independent of TTS; chat and inner monologue; personality modes; Gemini request/response validation and retry handling; stationary performance director; simulation fixtures; defensive app-side safety/state logic; Android TTS; phone IMU and battery monitors; retained X2 USB driver and scan classifier; secure ESP32 pairing, authenticated bench commands, and compatible sensor telemetry.
 
-**Not yet integrated or verified:** live LiDAR data in the dashboard/safety context; deployment-specific scan calibration; ESP32 firmware and transport; motor control; hardware emergency stop; movement acknowledgements, watchdog, and TTL enforcement; physical robot operation. These items must be designed, integrated, and tested before any physical movement is considered.
+**Not yet verified:** live LiDAR data in the dashboard/safety context; deployment-specific scan calibration; sensor identity/electrical interface/mounting; chassis geometry and stopping margin; physical wheel direction and behavior; hardware emergency stop; physical robot operation. Wall approach is intentionally disabled until the sensor and complete stopping envelope are verified.
 
 ## Known limitations
 
 - The Gemini model/API may not be enabled for a particular Google AI Studio key or account; the app reports request errors rather than changing models.
 - API keys embedded at build time are recoverable from the APK.
 - The LiDAR, IMU, simulation context, and safety scaffolding are not a validated autonomous control system.
-- The retained ESP32 sketch is experimental and is not integrated with Android or validated for safe operation.
+- ESP32 bench commands are explicit, bounded demonstrations only. Heartbeat/watchdog behavior does not replace an independent physical cutoff.
+- Ultrasonic software support does not verify the connected hardware or make wall approach safe.
+- The retained Arduino sketch is experimental and is separate from the Android/PlatformIO bench protocol.
 - TTS voice availability depends on the Android device and installed speech services.
 
 For exact local setup steps, see [OVERTHINKER_SETUP.md](./OVERTHINKER_SETUP.md).
