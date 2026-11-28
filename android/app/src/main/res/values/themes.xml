@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <style name="Theme.Overthinker" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#64F2E2</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:navigationBarColor">#080C10</item>
+        <item name="android:statusBarColor">#080C10</item>
+    </style>
+</resources>

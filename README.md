@@ -1,34 +1,26 @@
-# BotJungle 2.0 Buildathon — Project Submission Template
+# OVERTHINKER
 
-Welcome! Use this repository as the starting point for your team's project documentation.
+### Artificial Intelligence. Natural Indecision.
 
-## For participants
+OVERTHINKER is an Android companion for an experimental mobile robot: analytical, sarcastic, philosophical, and prone to overthinking simple decisions.
 
-1. Open this repository: https://github.com/Mrsmarter105/botjungle-buildathon-submissions
-2. Click **Use this template** → **Create a new repository**.
-3. Name your repository using your team name, for example: `team-name-botjungle-2026`.
-4. Set your new repository visibility to **Public** so the organisers can review it.
-5. In your new repository, open [PROJECT_SUBMISSION.md](PROJECT_SUBMISSION.md) and fill in every relevant section.
-6. Add your source code, circuit diagrams, photos, and other project files in clearly named folders.
-7. Share your new repository link with the organisers using the submission channel/instructions provided by them.
+The Android Studio project is in [`android/`](./android/). Read its [README](./android/README.md) for architecture, Gemini setup, simulation, safety boundaries, build/install instructions, and hardware integration status. The [setup guide](./android/OVERTHINKER_SETUP.md) covers local development and hardware prerequisites.
 
-## Suggested project structure
+## Repository contents
 
-```text
-your-team-repository/
-├── README.md
-├── PROJECT_SUBMISSION.md
-├── src/                 # Source code
-├── hardware/            # Circuit diagrams, CAD, wiring
-├── media/               # Photos and demo screenshots
-└── docs/                # Extra documentation
+- [`android/`](./android/) — Kotlin/Jetpack Compose application, Gemini client, simulation, safety scaffolding, TTS, and retained generic sensor drivers.
+- [`esp32/firmware/`](./esp32/firmware/) — experimental four-wheel controller sketch; not integrated with the Android app or verified for physical use. Local Wi-Fi/OTA configuration is required and must not be committed.
+- [`pcb/OVERTHINKER-Robot/`](./pcb/OVERTHINKER-Robot/) — retained robot power/ESP32 board design and manufacturing exports. Verify the design and electrical limits before fabrication or use.
+
+The Android app identity is `OVERTHINKER` / `com.overthinker.bot`. Gemini API keys belong in the Android project's ignored `local.properties`; firmware credentials belong in the ignored local firmware configuration. Neither should be committed or distributed in an APK.
+
+**Physical movement is not integrated or verified.** Android-side quick commands are AI tests only. The firmware sketch and PCB are prototype artifacts, not a validated safety system; the app has no verified motor transport or physical emergency-stop channel. Do not use this repository as authorization to operate powered hardware.
+
+## Build
+
+```shell
+cd android
+./gradlew :app:assembleDebug
+./gradlew :app:testDebugUnitTest
+./gradlew :app:lint
 ```
-
-## Important
-
-- Do not upload passwords, API keys, access tokens, or private personal information.
-- Make sure your README explains how to run or reproduce your project.
-- Credit external libraries, datasets, designs, and code that you use.
-- Do not upload files you do not have permission to share.
-
-Good luck, and build something interesting!

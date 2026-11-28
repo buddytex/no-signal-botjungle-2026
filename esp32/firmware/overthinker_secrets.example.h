@@ -1,0 +1,5 @@
+#pragma once
+
+#define OVERTHINKER_WIFI_SSID ""
+#define OVERTHINKER_WIFI_PASSWORD ""
+#define OVERTHINKER_OTA_PASSWORD ""
