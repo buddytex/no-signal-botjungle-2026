@@ -1,24 +1,32 @@
 package com.overthinker.bot.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,29 +34,45 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.overthinker.bot.OverthinkerUiState
-import com.overthinker.bot.GeminiConnectionStatus
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import com.overthinker.bot.ChatSpeaker
 import com.overthinker.bot.core.PersonalityMode
 import com.overthinker.bot.core.SimulationScenario
+import com.overthinker.bot.hardware.sensors.PhoneBatteryState
+import com.overthinker.bot.OverthinkerUiState
 import com.overthinker.bot.speech.SpeechSettingsState
 import com.overthinker.bot.speech.SpeechStatus
-import com.overthinker.bot.hardware.sensors.PhoneBatteryState
+import kotlinx.coroutines.delay
 
 @Composable
 fun OverthinkerScreen(
@@ -68,101 +92,507 @@ fun OverthinkerScreen(
     onRestoreSpeechDefaults: () -> Unit,
     onIdlePersonalityChanged: (Boolean) -> Unit,
     onBatteryWarningThresholdChanged: (Int) -> Unit,
-    onExportDiagnostics: () -> Unit
+    onExportDiagnostics: () -> Unit,
+    onFaceVisibilityChanged: (Boolean) -> Unit,
+    onTheaterSpeech: (String) -> Unit,
+    onCancelTheaterSpeech: () -> Unit
 ) {
+    var noveltyGlasses by rememberSaveable { mutableStateOf(false) }
     var input by rememberSaveable { mutableStateOf("") }
-    val dashboardScroll = rememberScrollState()
+    var page by rememberSaveable { mutableStateOf(CompanionPage.FACE) }
+    var sleepSeconds by rememberSaveable { mutableIntStateOf(60) }
+    var reaction by rememberSaveable { mutableStateOf<FaceExpression?>(null) }
+    var reactionId by rememberSaveable { mutableIntStateOf(0) }
+    var wink by rememberSaveable { mutableIntStateOf(0) }
+    var sleeping by rememberSaveable { mutableStateOf(false) }
+    var observedResponse by rememberSaveable { mutableStateOf(state.latestResponseId) }
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val resumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    val showingFace = page == CompanionPage.FACE
+    val talking = speechSettings.isSpeaking
+    var threat by remember { mutableStateOf<FictionalThreat?>(null) }
+    var operationPose by remember { mutableStateOf<FaceExpression?>(null) }
+    val radarEyeOpening = remember { Animatable(1f) }
+    var stage by remember { mutableStateOf<OperationStage?>(null) }
+    var beat by remember { mutableStateOf<FaceExpression?>(null) }
+    var beats by remember { mutableStateOf(emptyList<ExpressionBeat>()) }
+    var sequenceId by remember { mutableIntStateOf(0) }
+    var voicePose by remember { mutableStateOf<FaceExpression?>(null) }
+    var voiceError by remember { mutableStateOf<String?>(null) }
+    var preview by remember { mutableStateOf<FaceExpression?>(null) }
+    var theaterAnnounced by remember { mutableStateOf(false) }
+    val safetyPose = OverthinkerExpressionEngine.safetyState(state.diagnostics)
+    val lastSafetyEvent = state.diagnostics.events.firstOrNull {
+        OverthinkerExpressionEngine.safetyEvent(it) != null
+    }
+    var observedSafetyEvent by remember { mutableStateOf(lastSafetyEvent) }
+    val freshSafetyEvent = lastSafetyEvent != null && lastSafetyEvent != observedSafetyEvent
+    val audioReady by rememberUpdatedState(state.speechEnabled && speechStatus == SpeechStatus.READY &&
+        !talking && !state.loading)
+    val lastRobotMessage = state.messages.lastOrNull { it.speaker == ChatSpeaker.ROBOT }
 
-    LaunchedEffect(state.messages.size, state.loading) {
-        dashboardScroll.animateScrollTo(dashboardScroll.maxValue)
+    fun react(next: FaceExpression) {
+        sleeping = false
+        reaction = next
+        reactionId++
     }
 
-    Surface(modifier = Modifier.fillMaxSize(), color = Ink) {
-        Column(
-            modifier = Modifier.fillMaxSize()
-                .padding(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding())
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 16.dp)
-        ) {
-            OverthinkerHeader(state.geminiStatus)
-            Column(
-                modifier = Modifier.weight(1f).verticalScroll(dashboardScroll)
-                    .padding(bottom = 10.dp)
-            ) {
-                Spacer(Modifier.height(6.dp))
-                RobotFace(state.emotion, state.loading, talking = speechSettings.isSpeaking)
-                Spacer(Modifier.height(13.dp))
-                StatusStrip(state.emotion, state.decision, state.confidence)
-                Spacer(Modifier.height(10.dp))
-                EngineeringStatusPanel(
-                    diagnostics = state.diagnostics,
-                    phoneBattery = phoneBattery,
-                    idlePersonalityEnabled = state.idlePersonalityEnabled,
-                    relativeYawDegrees = state.diagnostics.relativeYawDegrees,
-                    onIdlePersonalityChanged = onIdlePersonalityChanged,
-                    onBatteryWarningThresholdChanged = onBatteryWarningThresholdChanged,
-                    onExportDiagnostics = onExportDiagnostics
+    fun open(destination: CompanionPage) {
+        sleeping = false
+        page = destination
+    }
+
+    fun abortOperation() {
+        threat = null
+        operationPose = null
+        stage = null
+        beat = null
+        beats = emptyList()
+        sequenceId++
+        if (theaterAnnounced) onCancelTheaterSpeech()
+        theaterAnnounced = false
+    }
+
+    fun play(animation: List<ExpressionBeat>) {
+        beat = animation.firstOrNull()?.expression
+        beats = animation
+        sequenceId++
+    }
+
+    fun startOperation(fiction: FictionalThreat) {
+        if (safetyPose != null || freshSafetyEvent || state.loading || threat != null) return
+        preview = null
+        sleeping = false
+        reaction = null
+        threat = fiction
+        open(CompanionPage.FACE)
+    }
+
+    fun submit(message: String) {
+        voicePose = null
+        voiceError = null
+        abortOperation()
+        onSubmit(message)
+        if (!message.equals("Stop", ignoreCase = true)) {
+            play(OverthinkerExpressionEngine.onMessage(message))
+        }
+    }
+
+    fun stop() {
+        onSubmit("Stop")
+        preview = null
+        abortOperation()
+        react(FaceExpression.ALERT)
+    }
+
+    val startVoice = rememberVoiceInput(
+        active = lifecycleState.isAtLeast(Lifecycle.State.STARTED) && page == CompanionPage.CHAT,
+        onEvent = { voicePose = OverthinkerExpressionEngine.voicePose(it) },
+        onError = { voiceError = it },
+        onTranscript = { transcript ->
+            input = transcript
+            OverthinkerExpressionEngine.voiceReaction(transcript).takeIf { it.isNotEmpty() }?.let(::play)
+        }
+    )
+
+    BackHandler(!showingFace || threat != null || preview != null) {
+        when {
+            threat != null -> abortOperation()
+            preview != null -> preview = null
+            else -> open(CompanionPage.FACE)
+        }
+    }
+    LaunchedEffect(showingFace, resumed) { if (resumed) onFaceVisibilityChanged(showingFace) }
+    LaunchedEffect(reactionId) {
+        if (reaction != null) {
+            delay(1_050)
+            reaction = null
+        }
+    }
+    LaunchedEffect(voicePose) {
+        if (voicePose in setOf(FaceExpression.CONFIDENT, FaceExpression.CONFUSED, FaceExpression.SUSPICIOUS)) {
+            delay(950)
+            voicePose = null
+        }
+    }
+    LaunchedEffect(sequenceId) {
+        for (step in beats) {
+            beat = step.expression
+            delay(step.durationMillis)
+        }
+        beat = null
+    }
+    LaunchedEffect(safetyPose, lastSafetyEvent) {
+        observedSafetyEvent = lastSafetyEvent
+        if (safetyPose != null || freshSafetyEvent) {
+            abortOperation()
+            preview = null
+            react(FaceExpression.ALERT)
+        }
+    }
+    LaunchedEffect(resumed, showingFace) {
+        if (!resumed || !showingFace) {
+            if (threat != null) abortOperation()
+            preview = null
+        }
+    }
+    LaunchedEffect(state.latestResponseId) {
+        if (state.latestResponseId != observedResponse) {
+            observedResponse = state.latestResponseId
+            reaction = null
+            if (state.latestResponseId != null && state.decision != "STOP" && safetyPose == null) {
+                val fictional = OverthinkerExpressionEngine.classifyFiction(
+                    listOfNotNull(state.latestSpeech, lastRobotMessage?.text, state.innerMonologue).joinToString(" ")
                 )
-                Spacer(Modifier.height(13.dp))
-                InnerMonologuePanel(state.innerMonologue)
-                Spacer(Modifier.height(15.dp))
-                SimulationPanel(state.selectedScenario, onScenarioSelected)
-                Spacer(Modifier.height(14.dp))
-                PersonalitySelector(state.selectedMode, onModeSelected)
-                Spacer(Modifier.height(14.dp))
-                SpeechSettingsPanel(
-                    enabled = state.speechEnabled,
-                    status = speechStatus,
-                    settings = speechSettings,
-                    onEnabledChanged = onSpeechEnabledChanged,
-                    onPitchChanged = onSpeechPitchChanged,
-                    onRateChanged = onSpeechRateChanged,
-                    onVoiceSelected = onSpeechVoiceSelected,
-                    onTestVoice = onTestVoice,
-                    onRestoreDefaults = onRestoreSpeechDefaults
-                )
-                Spacer(Modifier.height(14.dp))
-                QuickCommands { command ->
-                    if (command == "Stop") {
-                        onSubmit(command)
-                    } else {
-                        input = command
-                    }
-                }
-                Spacer(Modifier.height(17.dp))
-                ConversationPanel(state.messages, state.loading, onRetry)
-                Spacer(Modifier.height(5.dp))
+                if (fictional != null && resumed) startOperation(fictional)
+                else play(OverthinkerExpressionEngine.onResponse(state.emotion))
             }
-            MessageComposer(
-                value = input,
-                onValueChange = { input = it },
-                enabled = !state.loading,
-                onSend = {
-                    if (input.isNotBlank() && !state.loading) {
-                        onSubmit(input)
-                        input = ""
+        }
+    }
+    LaunchedEffect(threat, resumed, safetyPose) {
+        val fiction = threat ?: return@LaunchedEffect
+        radarEyeOpening.snapTo(1f)
+        if (!resumed || safetyPose != null) return@LaunchedEffect
+        for (step in OverthinkerExpressionEngine.catastrophe) {
+            stage = null
+            operationPose = step.expression
+            delay(step.durationMillis)
+        }
+        operationPose = null
+        val blockedDemo = state.selectedScenario == SimulationScenario.OBSTACLE_AHEAD ||
+            state.selectedScenario == SimulationScenario.OBSTACLE_BEHIND
+        for (step in OperationStage.entries) {
+            if (step == OperationStage.SUMMARY && blockedDemo) {
+                for (failure in OverthinkerExpressionEngine.wall.dropLast(1)) {
+                    operationPose = failure.expression
+                    delay(failure.durationMillis)
+                }
+                operationPose = FaceExpression.MISSION_FAILURE
+            }
+            stage = step
+            if (step == OperationStage.RECOVERY) operationPose = null
+            if (audioReady && step in setOf(OperationStage.IDENTIFY, OperationStage.ROUTE, OperationStage.SUMMARY)) {
+                theaterAnnounced = true
+                onTheaterSpeech(when {
+                    step == OperationStage.IDENTIFY -> "${fiction.briefing} ${step.caption}"
+                    step == OperationStage.SUMMARY && blockedDemo -> "The mission failed. I suspect the wall is working with the potatoes."
+                    else -> step.caption
+                })
+            }
+            when (step) {
+                OperationStage.RADAR_CLOSING -> radarEyeOpening.animateTo(0f, tween(step.durationMillis.toInt()))
+                OperationStage.RADAR_OPENING -> radarEyeOpening.animateTo(1f, tween(step.durationMillis.toInt()))
+                else -> delay(step.durationMillis)
+            }
+        }
+        theaterAnnounced = false
+        stage = null
+        threat = null
+    }
+    LaunchedEffect(showingFace, resumed, sleepSeconds, state.loading, talking, reactionId, wink, state.latestResponseId, threat, preview) {
+        sleeping = false
+        if (showingFace && resumed && sleepSeconds > 0 && !state.loading && !talking && threat == null && preview == null) {
+            delay(sleepSeconds * 1000L)
+            sleeping = true
+        }
+    }
+
+    val expression = (FaceExpression.ALERT.takeIf { freshSafetyEvent } ?: safetyPose) ?: reaction.takeIf { it == FaceExpression.ALERT }
+        ?: operationPose ?: stage?.expression ?: beat ?: preview ?: voicePose ?: reaction
+        ?: when {
+            talking -> FaceExpression.SPEAKING
+            state.loading -> FaceExpression.OVERTHINKING
+            sleeping -> FaceExpression.SLEEPING
+            else -> FaceExpression.fromEmotion(state.emotion)
+        }
+    Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF090E21)) {
+        if (showingFace) {
+            val radarActive = stage == OperationStage.ANALYSE && safetyPose == null && !freshSafetyEvent
+            val faceText = Color(0xFF193431)
+            val faceDetail = Color(0xFF24453E)
+            val faceStop = Color(0xFF682E28)
+            Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                if (resumed && radarActive) {
+                    ThreatRadarScanner(Modifier.fillMaxSize())
+                } else if (resumed) {
+                    RobotFace(
+                        requestedExpression = expression,
+                        operationActive = threat != null,
+                        radarEyeOpening = {
+                            if (expression != FaceExpression.ALERT && (stage == OperationStage.RADAR_CLOSING ||
+                                    stage == OperationStage.RADAR_OPENING)
+                            ) radarEyeOpening.value else 1f
+                        },
+                        radarTransition = stage == OperationStage.RADAR_CLOSING || stage == OperationStage.RADAR_OPENING,
+                        glassesInitiallyLanded = (stage?.ordinal ?: -1) > OperationStage.ANALYSE.ordinal,
+                        noveltyGlasses = noveltyGlasses,
+                        talking = talking,
+                        wordRange = speechSettings.currentWordRange,
+                        wink = if (reaction == FaceExpression.CURIOUS) wink else 0,
+                        modifier = Modifier.fillMaxSize()
+                            .semantics {
+                                contentDescription = "OVERTHINKER, ${expression.name.lowercase()}"
+                                customActions = listOf(
+                                    CustomAccessibilityAction("Get OVERTHINKER's attention") {
+                                        react(FaceExpression.LISTENING)
+                                        true
+                                    }
+                                )
+                            }
+                            .pointerInput(Unit) {
+                                detectTapGestures(
+                                    onPress = { if (sleeping) react(FaceExpression.LISTENING) },
+                                    onTap = { point ->
+                                        when (point.x / size.width) {
+                                            in 0.18f..0.48f -> {
+                                                react(FaceExpression.CURIOUS)
+                                                wink++
+                                            }
+                                            in 0.52f..0.82f -> react(FaceExpression.SUSPICIOUS)
+                                            else -> react(FaceExpression.LISTENING)
+                                        }
+                                    },
+                                    onDoubleTap = { react(FaceExpression.SURPRISED) },
+                                    onLongPress = { react(FaceExpression.MISCHIEVOUS) }
+                                )
+                            }
+                            .pointerInput(Unit) {
+                                var distance = 0f
+                                detectVerticalDragGestures(
+                                    onDragStart = { distance = 0f },
+                                    onDragEnd = {
+                                        if (distance < -48.dp.toPx()) open(CompanionPage.CHAT)
+                                    }
+                                ) { change, amount ->
+                                    change.consume()
+                                    distance += amount
+                                }
+                            }
+                    )
+                }
+                Column(Modifier.align(Alignment.TopStart).padding(start = 18.dp, top = 12.dp)) {
+                    Text("OVERTHINKER", color = faceText, fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                    Text(
+                        when {
+                            talking -> "Speaking"
+                            state.loading -> "Overthinking…"
+                            sleeping -> "Sleeping"
+                            else -> "Artificial Intelligence. Natural Indecision."
+                        }, color = faceDetail, fontSize = 10.sp
+                    )
+                }
+                threat?.let { fiction ->
+                    MissionOverlay(
+                        fiction, stage, operationPose == FaceExpression.MISSION_FAILURE,
+                        modifier = Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 12.dp),
+                        onAbort = ::abortOperation
+                    )
+                }
+                Row(Modifier.align(Alignment.BottomEnd).padding(end = 8.dp)) {
+                    if (preview != null) {
+                        TextButton(onClick = { preview = null }) { Text("End preview", color = faceText) }
+                    } else if (threat == null) {
+                        TextButton(onClick = { startOperation(OverthinkerExpressionEngine.demoThreat) },
+                            enabled = safetyPose == null && !state.loading) { Text("Operation demo", color = faceText) }
+                    }
+                    TextButton(onClick = { open(CompanionPage.CHAT) }) { Text("Chat", color = faceText) }
+                    TextButton(onClick = { open(CompanionPage.CONTROLS) }) { Text("Controls", color = faceText) }
+                    TextButton(onClick = ::stop) { Text("STOP", color = faceStop) }
+                }
+            }
+        } else {
+            val scroll = rememberScrollState()
+            LaunchedEffect(page, state.messages.size, state.loading, scroll.maxValue) {
+                if (page == CompanionPage.CHAT && scroll.maxValue != Int.MAX_VALUE) {
+                    scroll.scrollTo(scroll.maxValue)
+                }
+            }
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
+                .imePadding().padding(horizontal = 16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                        TextButton(onClick = { open(CompanionPage.FACE) }) { Text("Face") }
+                        TextButton(onClick = { open(CompanionPage.CHAT) },
+                            enabled = page != CompanionPage.CHAT) { Text("Chat") }
+                        TextButton(onClick = { open(CompanionPage.CONTROLS) },
+                            enabled = page != CompanionPage.CONTROLS) { Text("Controls") }
+                        TextButton(onClick = { open(CompanionPage.DIAGNOSTICS) },
+                            enabled = page != CompanionPage.DIAGNOSTICS) { Text("Diagnostics") }
+                    }
+                    TextButton(onClick = ::stop) { Text("STOP", color = Amber) }
+                }
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                    val showPreview = page != CompanionPage.CONTROLS && resumed &&
+                        maxWidth >= 520.dp && maxHeight >= 150.dp
+                    Row(Modifier.fillMaxSize()) {
+                        if (showPreview) {
+                            RobotFace(
+                                requestedExpression = expression,
+                                noveltyGlasses = noveltyGlasses,
+                                talking = talking,
+                                wordRange = speechSettings.currentWordRange,
+                                wink = 0,
+                                modifier = Modifier.weight(.58f).fillMaxHeight()
+                            )
+                            Spacer(Modifier.width(12.dp))
+                        }
+                        Column(
+                            Modifier.weight(1f).fillMaxHeight().verticalScroll(scroll).padding(bottom = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            when (page) {
+                                CompanionPage.FACE -> Unit
+                                CompanionPage.CHAT -> {
+                                    OverthinkerHeader(state.geminiStatus)
+                                    QuickCommands { command ->
+                                        if (command == "Stop") stop() else input = command
+                                    }
+                                    ConversationPanel(state.messages, state.loading, onRetry)
+                                }
+                                CompanionPage.CONTROLS -> {
+                                    PersonalitySelector(state.selectedMode, onModeSelected)
+                                    SpeechSettingsPanel(
+                                        enabled = state.speechEnabled,
+                                        status = speechStatus,
+                                        settings = speechSettings,
+                                        onEnabledChanged = onSpeechEnabledChanged,
+                                        onPitchChanged = onSpeechPitchChanged,
+                                        onRateChanged = onSpeechRateChanged,
+                                        onVoiceSelected = onSpeechVoiceSelected,
+                                        onTestVoice = onTestVoice,
+                                        onRestoreDefaults = onRestoreSpeechDefaults
+                                    )
+                                    FilterChip(
+                                        selected = noveltyGlasses,
+                                        onClick = { noveltyGlasses = !noveltyGlasses },
+                                        label = { Text("Novelty glasses") }
+                                    )
+                                    Text("Expression preview", color = White)
+                                    Row(
+                                        Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        FaceExpression.entries.forEach { pose ->
+                                            TextButton(onClick = {
+                                                open(CompanionPage.FACE)
+                                                preview = pose
+                                            }) { Text(pose.name.replace('_', ' ')) }
+                                        }
+                                    }
+                                    TextButton(onClick = {
+                                        open(CompanionPage.FACE)
+                                        play(OverthinkerExpressionEngine.wall)
+                                    }) { Text("Simulated wall reaction") }
+                                    Text("Face sleeps after", color = White)
+                                    Row(
+                                        Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        listOf(0, 30, 60, 120).forEach { seconds ->
+                                            FilterChip(
+                                                selected = sleepSeconds == seconds,
+                                                onClick = { sleepSeconds = seconds },
+                                                label = { Text(if (seconds == 0) "Never" else "${seconds}s") }
+                                            )
+                                        }
+                                    }
+                                }
+                                CompanionPage.DIAGNOSTICS -> {
+                                    StatusStrip(state.emotion, state.decision, state.confidence)
+                                    InnerMonologuePanel(state.innerMonologue)
+                                    SimulationPanel(state.selectedScenario) { scenario ->
+                                        onScenarioSelected(scenario)
+                                        if (scenario != state.selectedScenario) {
+                                            react(when (scenario) {
+                                                SimulationScenario.CLEAR_PATH -> FaceExpression.RELIEVED
+                                                SimulationScenario.OBSTACLE_AHEAD,
+                                                SimulationScenario.OBSTACLE_BEHIND -> FaceExpression.ANXIOUS
+                                                SimulationScenario.STALE_SCAN,
+                                                SimulationScenario.INVALID_SCAN -> FaceExpression.GLITCHED
+                                                SimulationScenario.NO_SENSOR_DATA -> FaceExpression.CONFUSED
+                                                SimulationScenario.CONVERSATION_ONLY -> FaceExpression.LISTENING
+                                            })
+                                        }
+                                    }
+                                    EngineeringStatusPanel(
+                                        diagnostics = state.diagnostics,
+                                        phoneBattery = phoneBattery,
+                                        idlePersonalityEnabled = state.idlePersonalityEnabled,
+                                        relativeYawDegrees = state.diagnostics.relativeYawDegrees,
+                                        onIdlePersonalityChanged = onIdlePersonalityChanged,
+                                        onBatteryWarningThresholdChanged = onBatteryWarningThresholdChanged,
+                                        onExportDiagnostics = onExportDiagnostics
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
-            )
-            Spacer(Modifier.height(7.dp))
-            Text(
-                "SIMULATION MODE — NO HARDWARE CONNECTED",
-                color = Amber.copy(alpha = .92f),
-                fontSize = 8.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = .6.sp,
-                modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 6.dp)
-            )
+                if (page == CompanionPage.CHAT) {
+                    voiceError?.let { Text(it, color = Amber, fontSize = 11.sp) }
+                    MessageComposer(
+                        onVoice = startVoice,
+                        value = input,
+                        onValueChange = { input = it },
+                        enabled = !state.loading,
+                        onSend = {
+                            if (input.isNotBlank() && !state.loading) {
+                                submit(input)
+                                input = ""
+                            }
+                        }
+                    )
+                }
+                Text(
+                    "SIMULATION MODE · NO HARDWARE CONNECTED",
+                    color = Amber, fontSize = 9.sp,
+                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 4.dp)
+                )
+            }
         }
     }
 }
 
 @Composable
+private fun MissionOverlay(
+    threat: FictionalThreat,
+    stage: OperationStage?,
+    missionFailed: Boolean,
+    modifier: Modifier = Modifier,
+    onAbort: () -> Unit
+) {
+    Column(modifier.width(226.dp).clip(RoundedCornerShape(14.dp))
+        .background(Ink.copy(alpha = .94f)).border(1.dp, Amber.copy(alpha = .36f), RoundedCornerShape(14.dp))
+        .padding(horizontal = 10.dp, vertical = 6.dp)) {
+        Text("FICTIONAL OPERATION", color = Amber, fontSize = 9.sp, letterSpacing = 1.sp)
+        Text(threat.title, color = White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        val complete = (stage?.ordinal ?: -1) + 1
+        Text("Apocalyptic threat level · simulated", color = Amber, fontSize = 9.sp)
+        Text(if (stage == null) "Preparing briefing" else "${complete}/${OperationStage.entries.size} · ${stage.task}",
+            color = White, fontSize = 10.sp)
+        val progress by animateFloatAsState(complete.toFloat() / OperationStage.entries.size, label = "mission progress")
+        LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            color = Amber
+        )
+        Text(
+            if (missionFailed) "Mission failed. The simulated wall remains uncooperative."
+            else stage?.caption ?: threat.briefing,
+            color = Muted, fontSize = 10.sp
+        )
+        TextButton(onClick = onAbort) { Text("End demo", color = Amber) }
+    }
+}
+
+private enum class CompanionPage { FACE, CHAT, CONTROLS, DIAGNOSTICS }
+@Composable
 private fun MessageComposer(
     value: String,
     onValueChange: (String) -> Unit,
     enabled: Boolean,
+    onVoice: () -> Unit,
     onSend: () -> Unit
 ) {
     Row(
@@ -190,6 +620,7 @@ private fun MessageComposer(
                 }
             }
         )
+        TextButton(onClick = onVoice, enabled = enabled) { Text("Mic") }
         Spacer(Modifier.width(8.dp))
         Box(
             modifier = Modifier.size(42.dp).clip(CircleShape)

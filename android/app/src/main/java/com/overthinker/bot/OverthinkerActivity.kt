@@ -1,12 +1,15 @@
 package com.overthinker.bot
 
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.LaunchedEffect
@@ -25,6 +28,7 @@ import com.overthinker.bot.ui.OverthinkerScreen
 class OverthinkerActivity : ComponentActivity() {
     private lateinit var overthinkerViewModel: OverthinkerViewModel
     private lateinit var speechManager: SpeechManager
+    private var theaterSpeech = false
     private lateinit var imuManager: ImuManager
     private lateinit var phoneBatteryMonitor: PhoneBatteryMonitor
     private lateinit var diagnosticsExportLauncher: ActivityResultLauncher<String>
@@ -75,6 +79,7 @@ class OverthinkerActivity : ComponentActivity() {
             LaunchedEffect(state.latestResponseId, state.emotion) {
                 if (state.latestResponseId != null && state.speechEnabled) {
                     state.latestSpeech?.let { speech ->
+                        theaterSpeech = false
                         speechManager.speakSpeechFieldOnly(speech, state.emotion)
                     }
                 }
@@ -108,10 +113,34 @@ class OverthinkerActivity : ComponentActivity() {
                     onSpeechPitchChanged = speechManager::setPitch,
                     onSpeechRateChanged = speechManager::setSpeechRate,
                     onSpeechVoiceSelected = speechManager::selectVoice,
-                    onTestVoice = speechManager::testVoice,
+                    onTestVoice = {
+                        theaterSpeech = false
+                        speechManager.testVoice()
+                    },
                     onRestoreSpeechDefaults = speechManager::restoreDefaults,
                     onIdlePersonalityChanged = viewModel::setIdlePersonalityEnabled,
                     onBatteryWarningThresholdChanged = phoneBatteryMonitor::setWarningThreshold,
+                    onTheaterSpeech = { caption ->
+                        if (viewModel.state.value.speechEnabled && !viewModel.state.value.loading &&
+                            !speechManager.settings.value.isSpeaking
+                        ) {
+                            theaterSpeech = true
+                            speechManager.speakSpeechFieldOnly(caption, "CONFIDENT")
+                        }
+                    },
+                    onCancelTheaterSpeech = {
+                        if (theaterSpeech) speechManager.stop()
+                        theaterSpeech = false
+                    },
+                    onFaceVisibilityChanged = { faceVisible ->
+                        if (faceVisible) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        WindowCompat.getInsetsController(window, window.decorView).apply {
+                            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                            if (faceVisible) hide(WindowInsetsCompat.Type.systemBars())
+                            else show(WindowInsetsCompat.Type.systemBars())
+                        }
+                    },
                     onExportDiagnostics = {
                         diagnosticsExportLauncher.launch("overthinker-diagnostics.txt")
                     }
