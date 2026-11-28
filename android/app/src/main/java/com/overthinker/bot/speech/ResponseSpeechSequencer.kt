@@ -10,16 +10,21 @@ internal class ResponseSpeechSequencer(
     private val stopPlayback: () -> Unit,
     private val schedule: (delayMillis: Long, action: () -> Unit) -> Unit,
     private val cancelScheduled: () -> Unit,
-    private val log: (String) -> Unit = {}
+    private val log: (String) -> Unit = {},
+    private val onBusyChanged: (Boolean) -> Unit = {}
 ) {
     var state = PlaybackState.IDLE
         private set
+    val isPlaybackBusy: Boolean
+        get() = state == PlaybackState.SPEAKING_MAIN ||
+            state == PlaybackState.PAUSING || state == PlaybackState.SPEAKING_MONOLOGUE
 
     private var generation = 0L
     private var lastResponseId: Long? = null
     private var activeResponseId: Long? = null
     private var activeUtteranceId: String? = null
     private var monologue: String? = null
+    private var theatrical = false
 
     fun speakResponse(responseId: Long?, speech: String, innerMonologue: String? = null) {
         if (responseId != null) {
@@ -48,6 +53,19 @@ internal class ResponseSpeechSequencer(
         return true
     }
 
+    fun trySpeakTheatrical(text: String): Boolean {
+        if (isPlaybackBusy || text.isBlank()) return false
+        generation += 1
+        activeResponseId = null
+        theatrical = true
+        submit(text.trim(), isMain = true)
+        return isPlaybackBusy
+    }
+
+    fun cancelTheatrical() {
+        if (theatrical && isPlaybackBusy) interrupt()
+    }
+
     fun onUtteranceDone(id: String): Boolean {
         if (!isCurrentUtterance(id)) return false
         report("completed utterance=$id")
@@ -55,6 +73,7 @@ internal class ResponseSpeechSequencer(
         val next = monologue
         monologue = null
         if (next == null) {
+            theatrical = false
             transition(PlaybackState.COMPLETED)
         } else {
             transition(PlaybackState.PAUSING)
@@ -83,6 +102,7 @@ internal class ResponseSpeechSequencer(
         generation += 1
         activeUtteranceId = null
         monologue = null
+        theatrical = false
         cancelScheduled()
         stopPlayback()
         if (state != nextState) transition(nextState)
@@ -103,7 +123,9 @@ internal class ResponseSpeechSequencer(
     }
 
     private fun transition(nextState: PlaybackState) {
+        val wasBusy = isPlaybackBusy
         state = nextState
+        if (isPlaybackBusy != wasBusy) onBusyChanged(isPlaybackBusy)
         report("state=$state")
     }
 

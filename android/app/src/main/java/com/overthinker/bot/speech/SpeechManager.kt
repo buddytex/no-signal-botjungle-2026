@@ -28,6 +28,7 @@ data class SpeechSettingsState(
     val voices: List<SpeechVoiceOption> = emptyList(),
     val selectedVoiceId: String? = null,
     val isSpeaking: Boolean = false,
+    val isPlaybackBusy: Boolean = false,
     val currentWordRange: IntRange? = null
 )
 
@@ -68,7 +69,8 @@ class SpeechManager(context: Context) : TextToSpeech.OnInitListener {
         cancelScheduled = {
             mainHandler.removeCallbacksAndMessages(pauseToken)
         },
-        log = { Log.d(TTS_TAG, it) }
+        log = { Log.d(TTS_TAG, it) },
+        onBusyChanged = { busy -> _settings.value = _settings.value.copy(isPlaybackBusy = busy) }
     )
     private var engine: TextToSpeech? = createEngine()
 
@@ -179,6 +181,14 @@ class SpeechManager(context: Context) : TextToSpeech.OnInitListener {
         replaceSpeech(PendingSpeech(null, text, emotion, null))
     }
 
+    fun trySpeakTheatrical(text: String): Boolean {
+        if (_status.value != SpeechStatus.READY || sequencer.isPlaybackBusy || text.isBlank()) return false
+        applyEmotionSettings("CONFIDENT")
+        return sequencer.trySpeakTheatrical(text)
+    }
+
+    fun cancelTheatrical() = sequencer.cancelTheatrical()
+
     fun setPitch(pitch: Float) {
         val value = pitch.coerceIn(MIN_PITCH, MAX_PITCH)
         _settings.value = _settings.value.copy(pitch = value)
@@ -269,13 +279,17 @@ class SpeechManager(context: Context) : TextToSpeech.OnInitListener {
 
     private fun startSpeech(speech: PendingSpeech) {
         if (_status.value != SpeechStatus.READY) return
-        val profile = emotionProfile(speech.emotion)
+        applyEmotionSettings(speech.emotion)
+        sequencer.speakResponse(speech.responseId, speech.speech, speech.innerMonologue)
+    }
+
+    private fun applyEmotionSettings(emotion: String) {
+        val profile = emotionProfile(emotion)
         val settings = _settings.value
         val pitch = (settings.pitch + profile.pitchOffset).coerceIn(MIN_PITCH, MAX_PITCH)
         val rate = (settings.speechRate + profile.rateOffset).coerceIn(MIN_RATE, MAX_RATE)
         engine?.setPitch(pitch)
         engine?.setSpeechRate(rate)
-        sequencer.speakResponse(speech.responseId, speech.speech, speech.innerMonologue)
     }
 
     private fun dispatch(id: String?, action: (String) -> Unit) {

@@ -1,210 +1,537 @@
 package com.overthinker.bot.ui
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.keyframes
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlin.coroutines.coroutineContext
 import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.round
+import kotlin.random.Random
 
 @Composable
-fun RobotFace(
-    emotion: String,
-    thinking: Boolean,
+internal fun RobotFace(
+    requestedExpression: FaceExpression,
+    talking: Boolean,
+    wordRange: IntRange?,
+    wink: Int,
     modifier: Modifier = Modifier,
-    talking: Boolean = false
+    retroEyeScale: Float = 1f,
+    retroEyeSpacing: Float = .34f,
+    retroMouthScale: Float = 1f,
+    showRetroMouth: Boolean = true,
+    operationActive: Boolean = false,
+    glassesInitiallyLanded: Boolean = false,
+    noveltyGlasses: Boolean = false,
+    radarEyeOpening: () -> Float = { 1f },
+    radarTransition: Boolean = false
 ) {
-    val transition = rememberInfiniteTransition(label = "face-idle")
-    val blink by transition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = keyframes {
-                durationMillis = 4_800
-                1f at 0
-                1f at 4_200
-                0.06f at 4_275
-                1f at 4_390
-                1f at 4_800
-            },
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "natural-blink"
-    )
-    val scan by transition.animateFloat(
-        initialValue = -0.5f,
-        targetValue = 0.5f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2_200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "eye-scan"
-    )
-    val mouthPulse by transition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(260, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "speech-mouth"
-    )
-    val openTarget = if (emotion == "SLEEPING") 0.04f else 1f
-    val open by animateFloatAsState(openTarget, tween(360), label = "expression-transition")
-    val targetEyeColor = when (emotion) {
-        "ANXIOUS", "CONFUSED", "REGRETTING" -> Amber
-        "EXCITED", "CONFIDENT" -> Green
-        "SLEEPING" -> Muted
-        else -> Cyan
+    val glassesDrop = remember { Animatable(if (glassesInitiallyLanded) 1f else 0f) }
+    val glassesLanded by remember { derivedStateOf { glassesDrop.value >= 1f } }
+    val showGlasses = requestedExpression != FaceExpression.ALERT &&
+        (operationActive || requestedExpression == FaceExpression.OPERATION_MODE ||
+            requestedExpression == FaceExpression.TARGET_LOCK)
+    val showNoveltyGlasses = noveltyGlasses && !showGlasses && requestedExpression != FaceExpression.ALERT &&
+        requestedExpression != FaceExpression.SERIOUS_AGENT
+    val expression = if (showGlasses && glassesLanded) FaceExpression.SERIOUS_AGENT else requestedExpression
+    LaunchedEffect(showGlasses) {
+        glassesDrop.animateTo(if (showGlasses) 1f else 0f, tween(if (showGlasses) 420 else 210))
     }
-    val eyeColor by animateColorAsState(targetEyeColor, tween(420), label = "emotion-color")
-    val scanOffset = if (thinking && !talking) scan else 0f
-    val eyeScaleTarget = when (emotion) {
-        "CURIOUS", "EXCITED" -> 1.15f
-        "ANXIOUS", "REGRETTING" -> 0.82f
-        else -> 1f
+    val quick = expression in setOf(FaceExpression.SHOCKED, FaceExpression.SURPRISED,
+        FaceExpression.PANIC, FaceExpression.ALERT, FaceExpression.OBSTACLE_SURPRISE)
+    val lidTiming = if (quick) 100 else 340
+    val retroMouth by animateFloatAsState(
+        when (expression) {
+            FaceExpression.SHOCKED, FaceExpression.MIND_BLOWN, FaceExpression.PANIC -> 1.3f
+            FaceExpression.SCHEMING, FaceExpression.MISCHIEVOUS, FaceExpression.CONFIDENT -> .05f
+            FaceExpression.ANXIOUS, FaceExpression.SUSPICIOUS, FaceExpression.SLEEPING -> .16f
+            else -> .8f
+        },
+        tween(lidTiming), label = "retro mouth opening"
+    )
+    val eyeMark by animateFloatAsState(
+        when (expression) {
+            FaceExpression.HAPPY, FaceExpression.AMUSED, FaceExpression.MISSION_SUCCESS -> 1f
+            FaceExpression.PANIC, FaceExpression.TERRIFIED -> -1f
+            else -> 0f
+        },
+        tween(lidTiming), label = "eye contour"
+    )
+    val left by animateFloatAsState(expression.left, tween(lidTiming), label = "left lid")
+    val curve by animateFloatAsState(
+        when (expression) {
+            FaceExpression.HAPPY, FaceExpression.MISSION_SUCCESS -> .55f
+            FaceExpression.AMUSED -> .88f
+            FaceExpression.SLEEPING -> .78f
+            else -> 0f
+        },
+        tween(320), label = "lid curvature"
+    )
+    val impact = remember { Animatable(1f) }
+    val sparks = remember { Animatable(1f) }
+    LaunchedEffect(expression) {
+        if (expression == FaceExpression.MIND_BLOWN) {
+            sparks.snapTo(0f)
+            sparks.animateTo(1f, tween(740))
+        } else {
+            sparks.snapTo(1f)
+        }
     }
-    val eyeScale by animateFloatAsState(eyeScaleTarget, tween(360), label = "eye-expression")
+    LaunchedEffect(expression) {
+        if (expression == FaceExpression.BONK) {
+            impact.snapTo(.12f)
+            impact.animateTo(1f, tween(420))
+        } else {
+            impact.snapTo(1f)
+        }
+    }
+    val right by animateFloatAsState(expression.right, tween(lidTiming), label = "right lid")
+    val gazeX by animateFloatAsState(expression.gazeX, tween(320), label = "gaze x")
+    val gazeY by animateFloatAsState(expression.gazeY, tween(320), label = "gaze y")
+    val tilt by animateFloatAsState(expression.tilt, tween(340), label = "lid angle")
+    val pupil by animateFloatAsState(expression.pupil, tween(340), label = "pupil")
+    val tint by animateColorAsState(expression.tint, tween(420), label = "iris color")
+    val blink = remember { Animatable(1f) }
+    val leftWink = remember { Animatable(1f) }
+    val driftX = remember { Animatable(0f) }
+    val driftY = remember { Animatable(0f) }
+    val syllable = remember { Animatable(0f) }
+    var phase by remember { mutableFloatStateOf(0f) }
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(206.dp)
-            .shadow(16.dp, RoundedCornerShape(26.dp))
-            .clip(RoundedCornerShape(26.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFF142733), Color(0xFF0D151D), Color(0xFF101C27))))
-            .border(1.dp, Cyan.copy(alpha = 0.24f), RoundedCornerShape(26.dp))
-    ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            for (x in 0..10) {
-                val px = w * x / 10f
-                drawLine(Color.White.copy(alpha = 0.025f), Offset(px, 0f), Offset(px, h), 1f)
+    LaunchedEffect(Unit) {
+        val start = withFrameNanos { it }
+        while (isActive) {
+            if ((coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f) == 0f) {
+                phase = 0f
+                delay(500)
+            } else {
+                withFrameNanos { phase = ((it - start) % 60_000_000_000L) / 1_000_000_000f }
             }
-            for (y in 0..6) {
-                val py = h * y / 6f
-                drawLine(Color.White.copy(alpha = 0.025f), Offset(0f, py), Offset(w, py), 1f)
+        }
+    }
+    LaunchedEffect(expression) {
+        blink.snapTo(1f)
+        if (expression == FaceExpression.SLEEPING) return@LaunchedEffect
+        if (expression in setOf(FaceExpression.SURPRISED, FaceExpression.SHOCKED, FaceExpression.EMBARRASSED)) {
+            delay(250)
+            blink.animateTo(.05f, tween(52))
+            blink.animateTo(1f, tween(85))
+        }
+        val slow = expression == FaceExpression.RELIEVED || expression in setOf(FaceExpression.REGRETTING, FaceExpression.RECOVERING)
+        while (isActive) {
+            delay(Random.nextLong(2700, 6500))
+            repeat(if (Random.nextInt(if (expression == FaceExpression.AMUSED) 3 else 6) == 0) 2 else 1) {
+                blink.animateTo(.04f, tween(if (slow) 145 else 78))
+                blink.animateTo(1f, tween(if (slow) 235 else 135))
+                delay(90)
             }
-            drawCircle(Cyan.copy(alpha = 0.07f), h * 0.42f, Offset(w / 2f, h * 0.48f), style = Stroke(1.dp.toPx()))
-            drawCircle(Cyan.copy(alpha = 0.04f), h * 0.34f, Offset(w / 2f, h * 0.48f), style = Stroke(1.dp.toPx()))
+        }
+    }
+    LaunchedEffect(wink) {
+        if (wink > 0) {
+            leftWink.animateTo(.025f, tween(90))
+            leftWink.animateTo(1f, tween(220))
+        }
+    }
+    LaunchedEffect(expression, talking) {
+        driftX.snapTo(0f)
+        driftY.snapTo(0f)
+        if (expression == FaceExpression.SLEEPING) return@LaunchedEffect
+        val thinking = expression in setOf(FaceExpression.THINKING, FaceExpression.DEEP_THINKING, FaceExpression.OVERTHINKING)
+        while (isActive) {
+            delay(if (thinking) 750 else Random.nextLong(3300, 7600))
+            if (Random.nextBoolean() || thinking) {
+                driftX.animateTo(Random.nextFloat() * .48f - .24f, tween(290))
+            } else {
+                driftY.animateTo(-.24f, tween(280))
+            }
+            delay(if (talking) 320 else 580)
+            driftX.animateTo(0f, tween(330))
+            driftY.animateTo(0f, tween(330))
+        }
+    }
+    LaunchedEffect(talking, wordRange) {
+        if (talking && wordRange != null) {
+            syllable.snapTo(1f)
+            syllable.animateTo(.15f, tween(190))
+        } else {
+            syllable.snapTo(0f)
+        }
+    }
 
-            val eyeWidth = min(w * 0.24f, 132.dp.toPx())
-            val regularHeight = h * 0.29f * eyeScale
-            val eyeGap = w * 0.10f
-            val startX = w / 2f - eyeGap / 2f - eyeWidth
-            val top = h * 0.47f
-            val leftExtraHeight = if (emotion == "CONFUSED") -h * 0.045f else 0f
-            val rightExtraHeight = if (emotion == "CONFUSED") h * 0.045f else 0f
-            listOf(
-                startX to leftExtraHeight,
-                (w / 2f + eyeGap / 2f) to rightExtraHeight
-            ).forEachIndexed { index, (x, extraHeight) ->
-                val eyeHeight = (regularHeight + extraHeight).coerceAtLeast(h * 0.05f) * open * blink
-                val y = when (emotion) {
-                    "REGRETTING" -> top + h * 0.055f
-                    "ANXIOUS" -> top + h * 0.02f
-                    else -> top
-                }
-                val radius = (eyeHeight / 2f).coerceAtLeast(2.dp.toPx())
-                drawRoundRect(
-                    color = eyeColor.copy(alpha = if (emotion == "SLEEPING") 0.08f else 0.13f),
-                    topLeft = Offset(x - 7.dp.toPx(), y - 7.dp.toPx()),
-                    size = Size(eyeWidth + 14.dp.toPx(), eyeHeight + 14.dp.toPx()),
-                    cornerRadius = CornerRadius(radius + 7.dp.toPx())
-                )
-                drawRoundRect(
-                    brush = Brush.verticalGradient(listOf(eyeColor.copy(alpha = 0.96f), eyeColor)),
-                    topLeft = Offset(x, y),
-                    size = Size(eyeWidth, eyeHeight),
-                    cornerRadius = CornerRadius(radius)
-                )
-                if (emotion != "SLEEPING" && eyeHeight > 8.dp.toPx()) {
-                    val gazeX = when {
-                        emotion == "REGRETTING" -> -eyeWidth * 0.08f
-                        thinking -> eyeWidth * 0.12f * scanOffset
-                        else -> eyeWidth * 0.025f * scanOffset
-                    }
-                    val gazeY = if (emotion == "REGRETTING") eyeHeight * 0.12f else 0f
-                    val pupilRadius = (eyeHeight * 0.20f).coerceAtMost(eyeWidth * 0.11f)
-                    drawCircle(
-                        color = Color(0xFF0A2025).copy(alpha = 0.78f),
-                        radius = pupilRadius,
-                        center = Offset(
-                            x + eyeWidth * (if (index == 0) 0.62f else 0.38f) + gazeX,
-                            y + eyeHeight * 0.54f + gazeY
-                        )
-                    )
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.8f),
-                        radius = eyeHeight * 0.045f,
-                        center = Offset(x + eyeWidth * 0.29f, y + eyeHeight * 0.27f)
-                    )
+    Canvas(modifier) {
+        val recoil = (1f - impact.value) * sin(impact.value * 28f)
+        val center = Offset(size.width * (.5f + recoil * .023f), size.height * .47f)
+        val unit = min(size.height, size.width * .63f)
+        if (unit <= 0f) return@Canvas
+        val time = phase
+        val breath = sin(time * 1.57f)
+        val retroBackground = if (expression == FaceExpression.ALERT) Color(0xFFE7BDB5) else RetroScreen
+        drawMintFaceBackground(alert = expression == FaceExpression.ALERT)
+
+        val energy = when (expression) {
+            FaceExpression.EXCITED, FaceExpression.HAPPY, FaceExpression.MISCHIEVOUS, FaceExpression.MISSION_SUCCESS -> sin(time * 5f) * .019f
+            FaceExpression.PANIC, FaceExpression.MIND_BLOWN -> sin(time * 32f) * .010f
+            FaceExpression.ANXIOUS, FaceExpression.SCARED, FaceExpression.OVERWHELMED -> sin(time * 28f) * .005f
+            FaceExpression.GLITCHED, FaceExpression.SYSTEM_OVERLOAD -> sin(time * 21f) * .012f
+            else -> 0f
+        }
+        val sweep = sin(time * 2.6f)
+        val tactical = requestedExpression == FaceExpression.SCANNING || requestedExpression == FaceExpression.OPERATION_MODE
+        val motionX = when (expression) {
+            FaceExpression.PANIC, FaceExpression.PARANOID -> sin(time * 11f) * .36f
+            FaceExpression.SCARED -> sin(time * 7f) * .14f
+            FaceExpression.SCHEMING -> sin(time * 1.55f) * .34f
+            FaceExpression.MISCHIEVOUS -> sin(time * 5.5f) * .15f
+            FaceExpression.SCANNING -> sweep * .64f
+            FaceExpression.OPERATION_MODE -> sweep * .32f
+            FaceExpression.SERIOUS_AGENT -> sin(time * 2.1f) * .37f
+            FaceExpression.CONFIDENT, FaceExpression.TARGET_LOCK, FaceExpression.TERRIFIED -> 0f
+            else -> driftX.value
+        }
+        val eyeWidth = unit * .23f * retroEyeScale.coerceIn(.65f, 1.25f)
+        val eyeHeight = eyeWidth * (1.48f + breath * .025f)
+        val radarAperture = radarEyeOpening()
+        val leftBlink = if (radarTransition) radarAperture else blink.value
+        val rightBlink = if (radarTransition) radarAperture else 1f - (1f - blink.value) * .94f
+        val alternating = if (expression == FaceExpression.OVERTHINKING) sin(time * 3f) * .16f else 0f
+        val glitch = expression == FaceExpression.GLITCHING && sin(time * 5f) > .65f
+        val flicker = if (glitch && sin(time * 17f) > .15f) .36f else 1f
+        val gx = gazeX + motionX
+        val gy = gazeY + if (expression == FaceExpression.CONFIDENT || expression == FaceExpression.SERIOUS_AGENT) 0f else driftY.value
+        val sparkle = when (expression) {
+            FaceExpression.EXCITED, FaceExpression.PLEADING, FaceExpression.PROUD,
+            FaceExpression.HAPPY, FaceExpression.MISCHIEVOUS, FaceExpression.MISSION_SUCCESS -> true
+            else -> false
+        }
+        val eyesY = center.y + unit * (energy + breath * .005f - .045f)
+        val spread = min(size.width * retroEyeSpacing.coerceIn(.24f, .44f) / 2, unit * .52f)
+        val glassesSway = if (showNoveltyGlasses) sin(time * 3.2f) else 0f
+        val glassesTilt = glassesSway * 23f
+        val gazeOffset = gx * .16f * eyeWidth
+        val pixel = maxOf(1.dp.toPx(), eyeWidth * .026f)
+        val retroGazeX = if (showNoveltyGlasses || showGlasses) {
+            gazeOffset + glassesSway * .31f * eyeWidth
+        } else {
+            round(gazeOffset / pixel) * pixel
+        }
+        val retroGazeY = gy * eyeHeight * .10f
+        val leftEye = Offset(center.x - spread + retroGazeX,
+            eyesY + retroGazeY - if (expression == FaceExpression.CURIOUS) unit * .018f else 0f)
+        val rightEye = Offset(center.x + spread + retroGazeX,
+            eyesY + retroGazeY + if (expression == FaceExpression.MISCHIEVOUS) unit * .035f else 0f)
+        val leftGaze = if (expression == FaceExpression.CONFUSED || expression == FaceExpression.DEEP_THINKING) -.33f else .07f
+        val rightGazeY = if (expression == FaceExpression.DEEP_THINKING) gy + .69f else gy
+        val lock = requestedExpression == FaceExpression.TARGET_LOCK
+        val scan = if (tactical) sweep else null
+        if (expression == FaceExpression.MIND_BLOWN && sparks.value < 1f) {
+            for (eye in listOf(leftEye, rightEye)) {
+                for (ring in 0..1) {
+                    val progress = (sparks.value - ring * .18f).coerceIn(0f, 1f)
+                    if (progress > 0f) drawCircle(RetroInk.copy(alpha = (1f - progress) * .44f),
+                        unit * (.30f + progress * .23f), eye, style = Stroke(unit * .005f))
                 }
             }
-            val mouthWidth = 28.dp.toPx()
-            val mouthHeight = if (talking) 3.dp.toPx() + mouthPulse * 5.dp.toPx() else 2.dp.toPx()
-            drawRoundRect(
-                color = eyeColor.copy(alpha = if (talking) 0.9f else 0.55f),
-                topLeft = Offset(w / 2f - mouthWidth / 2f, h * 0.76f - mouthHeight / 2f),
-                size = Size(mouthWidth, mouthHeight),
-                cornerRadius = CornerRadius(mouthHeight)
+        }
+        drawEye(
+            leftEye, eyeWidth, eyeHeight * left * leftBlink * leftWink.value * impact.value * (1f + alternating),
+            tilt + glassesTilt, gx + leftGaze, gy, pupil, sparkle, curve, scan, lock, eyeMark
+        )
+        fun drawRightEye() {
+            drawEye(
+                rightEye, eyeWidth, eyeHeight * right * rightBlink * impact.value * flicker * (1f - alternating),
+                -tilt - glassesTilt, gx - .07f, rightGazeY, pupil, sparkle, curve, scan, lock, eyeMark, mirrored = true
             )
         }
-        Text(
-            "◉  VISUAL CORE",
-            modifier = Modifier.align(Alignment.TopStart).padding(14.dp),
-            color = Muted,
-            fontSize = 8.sp,
-            letterSpacing = 1.1.sp
-        )
-        Text(
-            when {
-                talking -> "SPEAKING"
-                thinking -> "SCANNING"
-                else -> "V.01"
-            },
-            modifier = Modifier.align(Alignment.TopEnd).padding(14.dp),
-            color = if (thinking || talking) Cyan else Muted,
-            fontSize = 8.sp,
-            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
-        )
-        Column(
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text("CURRENT MOOD", color = Muted, fontSize = 8.sp, letterSpacing = 1.8.sp)
-            Text(emotion, color = eyeColor, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+        drawRightEye()
+        if (glitch) {
+            val shift = unit * .042f
+            val stripeY = eyesY + unit * .016f
+            clipRect(rightEye.x - eyeWidth * .56f, stripeY, rightEye.x + eyeWidth * .60f, stripeY + unit * .033f) {
+                drawRect(retroBackground)
+                translate(left = shift) { drawRightEye() }
+                drawRect(RetroInk.copy(alpha = .15f))
+            }
         }
+        if (expression == FaceExpression.SYSTEM_OVERLOAD) {
+            val offset = unit * (sweep * .17f)
+            drawLine(tint.copy(alpha = .28f), center + Offset(-unit * .64f, offset),
+                center + Offset(unit * .57f, offset), unit * .012f)
+        }
+
+        if (showNoveltyGlasses && glassesDrop.value <= 0f) {
+            drawNoveltyGlasses(leftEye, rightEye, eyeWidth, eyeHeight)
+        }
+        if (glassesDrop.value > 0f) {
+            drawOperationGlasses(leftEye, rightEye, eyeWidth, eyeHeight, glassesDrop.value,
+                if (radarTransition) .36f + radarAperture * .12f else 1f)
+        }
+
+        val voice = when {
+            !talking -> 0f
+            wordRange != null -> syllable.value
+            else -> .48f + sin(time * 17f) * .38f
+        }
+        if (showRetroMouth) {
+            val mouthUnit = unit * retroMouthScale.coerceIn(.60f, 1.35f)
+            val opening = if (talking) .30f + voice * .95f else retroMouth
+            val mouthCenter = center + Offset(retroGazeX * .4f, unit * .23f)
+            drawRetroMouth(mouthCenter, mouthUnit, opening, expression, talking)
+        }
+    }
+}
+
+private fun DrawScope.drawEye(
+    center: Offset, width: Float, height: Float, tilt: Float,
+    gazeX: Float, gazeY: Float, pupilSize: Float, sparkle: Boolean,
+    curve: Float, scan: Float?, lock: Boolean, mark: Float, mirrored: Boolean = false
+) {
+    rotate(tilt, center) {
+        val x = center.x
+        val y = center.y
+        val w = width / 2
+        val h = height / 2
+        val lid = Path().apply {
+            moveTo(x - w, y)
+            cubicTo(x - w, y - h * .78f, x - w * .53f, y - h, x, y - h)
+            cubicTo(x + w * .59f, y - h, x + w, y - h * .66f, x + w, y)
+            cubicTo(x + w, y + h * .80f, x + w * .56f, y + h * (1f - curve), x, y + h * (1f - curve * 1.65f))
+            cubicTo(x - w * .64f, y + h * (1f - curve), x - w, y + h * .58f, x - w, y)
+            close()
+        }
+        val cell = width * .047f
+        if (height < cell) {
+            drawRect(RetroInk, center - Offset(w, cell / 2), Size(width, cell))
+            return@rotate
+        }
+        if (kotlin.math.abs(mark) > .52f) {
+            val strength = (kotlin.math.abs(mark) - .52f) / .48f
+            val direction = if (mirrored) -1f else 1f
+            val symbol = Path().apply {
+                if (mark > 0f) {
+                    moveTo(x - w * .88f, y + h * .36f)
+                    quadraticTo(x, y - h * 1.14f * strength, x + w * .88f, y + h * .36f)
+                } else {
+                    moveTo(x - direction * w * .54f, y - h * .51f)
+                    lineTo(x + direction * w * .53f * strength, y)
+                    lineTo(x - direction * w * .54f, y + h * .51f)
+                }
+            }
+            drawPath(symbol, RetroInk, style = Stroke(minOf(w * .29f, height * .52f), cap = StrokeCap.Round))
+            return@rotate
+        }
+        val outline = if (scan != null) steppedLid(lid, cell) else lid
+        drawPath(outline, RetroInk)
+        if (height > width * .18f) {
+            clipPath(outline) {
+                val iris = center + Offset(gazeX * w * .55f, gazeY * h * .58f)
+                val radius = min(w * .56f, h * .72f) * pupilSize
+                if (sparkle || pupilSize > 1.35f) {
+                    val gleam = min(cell * 1.6f, radius * .24f)
+                    drawCircle(RetroScreen, gleam, iris + Offset(-radius * .4f, -radius * .38f))
+                }
+                if (lock) drawCircle(RetroScreen.copy(alpha = .85f), radius * 1.27f, iris, style = Stroke(w * .028f))
+                if (scan != null) {
+                    val lineX = x + scan * w
+                    drawLine(Color.White.copy(alpha = .48f),
+                        Offset(lineX, y - h), Offset(lineX, y + h), w * .023f)
+                }
+            }
+        }
+    }
+}
+
+private fun steppedLid(path: Path, cell: Float): Path {
+    val measure = PathMeasure().apply { setPath(path, forceClosed = true) }
+    val columns = (measure.length / (cell * .45f)).toInt().coerceIn(12, 128)
+    val stepped = Path()
+    var previous = Offset.Zero
+    for (index in 0..columns) {
+        val point = measure.getPosition(measure.length * index / columns)
+        val snapped = Offset(round(point.x / cell) * cell, round(point.y / cell) * cell)
+        if (index == 0) {
+            stepped.moveTo(snapped.x, snapped.y)
+        } else if (snapped != previous) {
+            stepped.lineTo(snapped.x, previous.y)
+            stepped.lineTo(snapped.x, snapped.y)
+        }
+        previous = snapped
+    }
+    stepped.close()
+    return stepped
+}
+
+private val RetroScreen = Color(0xFFC8E5BD)
+private val RetroInk = Color(0xFF102C25)
+private fun DrawScope.drawRetroMouth(
+    center: Offset, unit: Float, opening: Float, expression: FaceExpression, talking: Boolean
+) {
+    val width = unit * if (opening > 1f) .22f else .34f
+    val stroke = unit * .010f
+    val left = center.x - width / 2
+    val right = center.x + width / 2
+    val y = center.y
+    if (expression == FaceExpression.SERIOUS_AGENT) {
+        drawLine(RetroInk, Offset(left + width * .19f, y), Offset(right - width * .19f, y),
+            stroke * 1.25f, StrokeCap.Round)
+        return
+    }
+    if (opening < .22f) {
+        if (!talking && expression == FaceExpression.ANXIOUS) {
+            val worried = Path().apply {
+                moveTo(left, y)
+                quadraticTo(left + width * .24f, y - unit * .038f, center.x, y)
+                quadraticTo(right - width * .25f, y + unit * .036f, right, y - unit * .008f)
+            }
+            drawPath(worried, RetroInk, style = Stroke(stroke, cap = StrokeCap.Round))
+            return
+        }
+        val smirk = expression == FaceExpression.SCHEMING || expression == FaceExpression.MISCHIEVOUS
+        val curve = Path().apply {
+            moveTo(left, y)
+            quadraticTo(center.x, y + unit * .06f, right, y - if (smirk) unit * .034f else 0f)
+        }
+        drawPath(curve, RetroInk, style = Stroke(stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round))
+        return
+    }
+
+    val depth = unit * .17f * opening
+    if (!talking && (expression == FaceExpression.SHOCKED || expression == FaceExpression.SURPRISED)) {
+        val gasp = Size(unit * .115f, depth * .82f)
+        val topLeft = center - Offset(gasp.width / 2, gasp.height * .1f)
+        drawOval(Color(0xFF255F50), topLeft, gasp)
+        drawOval(RetroInk, topLeft, gasp, style = Stroke(stroke))
+        return
+    }
+    val mouth = Path().apply {
+        moveTo(left, y)
+        quadraticTo(center.x + width * .12f, y + depth * .12f, right, y - depth * .10f)
+        cubicTo(right + width * .02f, y + depth * .64f, center.x + width * .17f, y + depth,
+            center.x + width * .04f, y + depth)
+        cubicTo(center.x - width * .18f, y + depth, left - width * .01f, y + depth * .47f, left, y)
+        close()
+    }
+    drawPath(mouth, Color(0xFF255F50))
+    clipPath(mouth) {
+        if (opening < 1.08f) {
+            drawRoundRect(Color(0xFFF9FFF5), Offset(left + width * .12f, y - depth * .06f),
+                Size(width * .76f, depth * .34f), CornerRadius(depth * .13f))
+        }
+        drawOval(Color(0xFF6CBD9F), Offset(center.x - width * .20f, y + depth * .69f),
+            Size(width * .47f, depth * .38f))
+    }
+    drawPath(mouth, RetroInk, style = Stroke(stroke))
+}
+private fun DrawScope.drawOperationGlasses(
+    leftEye: Offset,
+    rightEye: Offset,
+    eyeWidth: Float,
+    eyeHeight: Float,
+    progress: Float,
+    lensOpacity: Float
+) {
+    val width = min((rightEye.x - leftEye.x) * .68f, eyeWidth * 1.78f)
+    val height = min(eyeHeight * .97f, width * .69f)
+    val frame = Color(0xFF19212A)
+    val stroke = height * .075f
+    val lift = (1f - progress) * (maxOf(leftEye.y, rightEye.y) + height)
+    val left = leftEye - Offset(0f, lift)
+    val right = rightEye - Offset(0f, lift)
+    val bridgeY = height * .22f
+    drawLine(frame, left + Offset(width * .45f, -bridgeY), right + Offset(-width * .45f, -bridgeY),
+        stroke, StrokeCap.Round)
+    drawLine(frame, left + Offset(-width * .48f, -bridgeY), left + Offset(-width * .68f, -bridgeY * 1.22f),
+        stroke, StrokeCap.Round)
+    drawLine(frame, right + Offset(width * .48f, -bridgeY), right + Offset(width * .68f, -bridgeY * 1.22f),
+        stroke, StrokeCap.Round)
+
+    for (center in listOf(left, right)) {
+        val x = center.x - width / 2
+        val y = center.y - height / 2
+        val lens = Path().apply {
+            moveTo(x + width * .09f, y)
+            lineTo(x + width * .91f, y)
+            quadraticTo(x + width, y, x + width, y + height * .18f)
+            lineTo(x + width * .94f, y + height * .77f)
+            quadraticTo(x + width * .91f, y + height, x + width * .73f, y + height)
+            lineTo(x + width * .25f, y + height)
+            quadraticTo(x + width * .09f, y + height, x + width * .06f, y + height * .80f)
+            lineTo(x, y + height * .18f)
+            quadraticTo(x, y, x + width * .09f, y)
+            close()
+        }
+        drawPath(lens, Brush.verticalGradient(
+            listOf(Color(0xFF263344).copy(alpha = .91f * lensOpacity),
+                Color(0xFF0D1620).copy(alpha = .81f * lensOpacity)), y, y + height
+        ))
+        clipPath(lens) {
+            val shine = Color(0xFFBDD9EB).copy(alpha = .24f)
+            drawLine(shine, Offset(x + width * .18f, y + height * .69f),
+                Offset(x + width * .45f, y + height * .13f), height * .065f, StrokeCap.Round)
+            drawLine(shine.copy(alpha = .12f), Offset(x + width * .30f, y + height * .72f),
+                Offset(x + width * .54f, y + height * .20f), height * .025f, StrokeCap.Round)
+        }
+        drawPath(lens, frame, style = Stroke(stroke))
+    }
+}
+internal fun DrawScope.drawMintFaceBackground(alert: Boolean = false) {
+    val centerTint = if (alert) Color(0xFFE7BDB5) else RetroScreen
+    val edgeTint = if (alert) Color(0xFFD29D9A) else Color(0xFFB0D5A9)
+    val radius = maxOf(size.width * .64f, size.height * .76f)
+    if (radius <= 0f) return
+    drawRect(Brush.radialGradient(listOf(centerTint, edgeTint), center, radius))
+    val spacing = maxOf(3.dp.toPx(), minOf(size.width, size.height) * .023f)
+    var y = spacing
+    while (y < size.height) {
+        drawLine(RetroInk.copy(alpha = .038f), Offset(0f, y), Offset(size.width, y))
+        y += spacing
+    }
+}
+
+private fun DrawScope.drawNoveltyGlasses(left: Offset, right: Offset, eyeWidth: Float, eyeHeight: Float) {
+    val radius = maxOf(eyeWidth, eyeHeight) * .62f
+    val frame = Color(0xFF376C57)
+    val thickness = eyeWidth * .065f
+    val from = left + Offset(radius * .96f, -radius * .13f)
+    val to = right + Offset(-radius * .96f, -radius * .13f)
+    val bridge = Path().apply {
+        moveTo(from.x, from.y)
+        quadraticTo((from.x + to.x) / 2, (from.y + to.y) / 2 - radius * .36f, to.x, to.y)
+    }
+    drawPath(bridge, frame, style = Stroke(thickness, cap = StrokeCap.Round))
+    for ((eye, side) in listOf(left to -1f, right to 1f)) {
+        drawLine(frame, eye + Offset(side * radius * .97f, -radius * .22f),
+            eye + Offset(side * radius * 1.30f, -radius * .30f), thickness, StrokeCap.Round)
+        drawCircle(Color.White.copy(alpha = .12f), radius, eye)
+        drawCircle(frame, radius, eye, style = Stroke(thickness))
     }
 }

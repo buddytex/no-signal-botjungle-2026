@@ -1,12 +1,15 @@
 package com.overthinker.bot
 
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.LaunchedEffect
@@ -22,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import android.widget.Toast
 import com.overthinker.bot.hardware.sensors.ImuManager
 import com.overthinker.bot.hardware.sensors.PhoneBatteryMonitor
+import com.overthinker.bot.core.RobotOperatingState
 import com.overthinker.bot.speech.SpeechManager
 import com.overthinker.bot.ui.Ink
 import com.overthinker.bot.ui.OverthinkerScreen
@@ -130,12 +134,41 @@ class OverthinkerActivity : ComponentActivity() {
                     onRestoreSpeechDefaults = speechManager::restoreDefaults,
                     onIdlePersonalityChanged = viewModel::setIdlePersonalityEnabled,
                     onBatteryWarningThresholdChanged = phoneBatteryMonitor::setWarningThreshold,
+                    onTheaterSpeech = { caption ->
+                        val current = viewModel.state.value
+                        if (current.speechEnabled && !current.loading &&
+                            current.diagnostics.operatingState != RobotOperatingState.ESTOP_LATCHED &&
+                            current.diagnostics.operatingState != RobotOperatingState.FAULT &&
+                            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                        ) {
+                            speechManager.trySpeakTheatrical(caption)
+                        }
+                    },
+                    onCancelTheaterSpeech = speechManager::cancelTheatrical,
+                    onFaceVisibilityChanged = ::updateFaceWindow,
                     onExportDiagnostics = {
                         diagnosticsExportLauncher.launch("overthinker-diagnostics.txt")
                     }
                 )
             }
         }
+    }
+
+    private fun updateFaceWindow(faceVisible: Boolean) {
+        val immersive = faceVisible && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        if (immersive) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (immersive) hide(WindowInsetsCompat.Type.systemBars())
+            else show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    override fun onPause() {
+        speechManager.cancelTheatrical()
+        updateFaceWindow(false)
+        super.onPause()
     }
 
     override fun onStart() {

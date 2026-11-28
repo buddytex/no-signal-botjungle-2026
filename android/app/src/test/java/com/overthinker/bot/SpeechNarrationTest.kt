@@ -156,10 +156,70 @@ class SpeechNarrationTest {
         assertEquals(1, playback.utterances.size)
     }
 
+    @Test
+    fun theaterCannotInterruptAnyPartOfAiNarration() {
+        val playback = FakePlayback()
+        val speech = playback.sequencer
+        speech.speakResponse(1, "Main.", "Inner.")
+        assertTrue(speech.isPlaybackBusy)
+        assertFalse(speech.trySpeakTheatrical("Opening announcement"))
+        playback.completeLast()
+        assertTrue(speech.isPlaybackBusy)
+        assertFalse(speech.trySpeakTheatrical("Announcement during pause"))
+        speech.cancelTheatrical()
+        playback.runScheduled()
+        assertTrue(speech.isPlaybackBusy)
+        assertFalse(speech.trySpeakTheatrical("Closing announcement"))
+        playback.completeLast()
+        assertFalse(speech.isPlaybackBusy)
+        assertEquals(listOf(true, false), playback.busyChanges)
+        assertTrue(speech.trySpeakTheatrical("Later announcement"))
+        assertEquals(listOf("Main.", "Inner.", "Later announcement"), playback.utterances.map { it.text })
+    }
+
+    @Test
+    fun aiPreemptsTheaterAndOperationCancellationLeavesAiAlone() {
+        val playback = FakePlayback()
+        val speech = playback.sequencer
+        assertTrue(speech.trySpeakTheatrical("Announcement."))
+        val theaterId = playback.utterances.single().id
+        assertFalse(speech.trySpeakTheatrical("Overlapping announcement."))
+        speech.speakResponse(1, "Main.", "Inner.")
+        assertFalse(speech.isCurrentUtterance(theaterId))
+        assertFalse(speech.onUtteranceDone(theaterId))
+        speech.cancelTheatrical()
+        playback.completeLast()
+        playback.runScheduled()
+        playback.completeLast()
+        assertFalse(speech.isPlaybackBusy)
+        assertEquals(listOf("Announcement.", "Main.", "Inner."), playback.utterances.map { it.text })
+    }
+
+    @Test
+    fun stopAndNewInputInvalidateWordRangesAndPendingSpeech() {
+        val playback = FakePlayback()
+        val speech = playback.sequencer
+        assertTrue(speech.trySpeakTheatrical("Operation."))
+        val theaterId = playback.utterances.single().id
+        speech.cancelTheatrical()
+        assertFalse(speech.isCurrentUtterance(theaterId))
+        assertFalse(speech.isPlaybackBusy)
+
+        speech.speakResponse(1, "Main.", "Obsolete.")
+        val aiId = playback.utterances.last().id
+        assertTrue(speech.isCurrentUtterance(aiId))
+        playback.completeLast()
+        assertFalse(speech.isCurrentUtterance(aiId))
+        speech.interrupt()
+        assertNull(playback.scheduled)
+        assertFalse(speech.isPlaybackBusy)
+    }
+
     private data class Utterance(val text: String, val id: String, val flush: Boolean)
 
     private class FakePlayback {
         val utterances = mutableListOf<Utterance>()
+        val busyChanges = mutableListOf<Boolean>()
         var acceptUtterances = true
         var stops = 0
         var delay: Long? = null
@@ -174,7 +234,8 @@ class SpeechNarrationTest {
                 delay = milliseconds
                 scheduled = action
             },
-            cancelScheduled = { scheduled = null }
+            cancelScheduled = { scheduled = null },
+            onBusyChanged = { busyChanges += it }
         )
 
         fun completeLast() {
