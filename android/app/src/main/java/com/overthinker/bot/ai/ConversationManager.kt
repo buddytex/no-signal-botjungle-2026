@@ -1,11 +1,13 @@
 package com.overthinker.bot.ai
 
 import com.google.gson.Gson
+import com.google.gson.JsonNull
 import java.util.Locale
 
 class ConversationManager(
     private val maximumExchanges: Int = 8
 ) {
+    private val gson = Gson()
     private val turns = mutableListOf<GeminiTurn>()
     private var pendingRequest: InteractionRequest? = null
 
@@ -39,7 +41,15 @@ class ConversationManager(
 
     fun complete(response: OverthinkerResponse) {
         check(pendingRequest != null) { "There is no pending Gemini turn to complete." }
-        turns += GeminiTurn(MODEL_ROLE, Gson().toJson(response))
+        val text = if (response.performance == null) {
+            gson.toJson(response)
+        } else {
+            gson.toJsonTree(response).asJsonObject.apply {
+                FoodPerformanceContract.derivedFields.forEach { remove(it) }
+                add("blocked_by", JsonNull.INSTANCE)
+            }.toString()
+        }
+        turns += GeminiTurn(MODEL_ROLE, text)
         pendingRequest = null
     }
 

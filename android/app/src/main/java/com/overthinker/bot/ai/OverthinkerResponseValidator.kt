@@ -4,6 +4,7 @@ import com.google.gson.Gson
 import com.google.gson.JsonNull
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.overthinker.bot.behaviour.FoodTopic
 
 object OverthinkerResponseValidator {
     private val requiredFields = setOf(
@@ -24,7 +25,8 @@ object OverthinkerResponseValidator {
         json: String,
         expectedScanId: String,
         allowedActions: Set<String>,
-        scanUsable: Boolean
+        scanUsable: Boolean,
+        expectedFood: FoodTopic? = null
     ): OverthinkerResponse {
         val root = try {
             JsonParser.parseString(json)
@@ -34,8 +36,16 @@ object OverthinkerResponseValidator {
         if (!root.isJsonObject) fail("Gemini response must be a JSON object.")
 
         val objectValue = root.asJsonObject
-        if (objectValue.keySet() != requiredFields) {
+        val fields = if (expectedFood == null) requiredFields else
+            requiredFields - FoodPerformanceContract.derivedFields + "performance"
+        if (objectValue.keySet() != fields) {
             fail("Gemini response is missing required fields or contains unsupported fields.")
+        }
+        if (expectedFood != null) {
+            val food = FoodPerformanceContract.parse(objectValue.get("performance"), expectedFood)
+            objectValue.addProperty("reason", food.conclusion)
+            objectValue.addProperty("speech", food.beats[food.beats.lastIndex - 1].text)
+            objectValue.addProperty("inner_monologue", food.beats.last().text)
         }
         validateJsonTypes(objectValue)
         val response = try {
@@ -45,6 +55,10 @@ object OverthinkerResponseValidator {
         } ?: fail("Gemini returned an empty response.")
 
         validate(response, expectedScanId, allowedActions, scanUsable)
+        if (expectedFood != null && (response.outcome != "CONVERSE" ||
+                response.decision != "DO_NOTHING" || response.blockedBy != null ||
+                response.thoughts.size != 4 || response.thoughts.any { it.length > 180 })
+        ) fail("Food performance must be consistent stationary dialogue.")
         return response
     }
 

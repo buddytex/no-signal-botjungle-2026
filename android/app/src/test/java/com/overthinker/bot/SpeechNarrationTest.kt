@@ -1,6 +1,7 @@
 package com.overthinker.bot
 
 import com.overthinker.bot.ai.OverthinkerResponseValidator
+import com.overthinker.bot.speech.PlaybackCue
 import com.overthinker.bot.speech.PlaybackState
 import com.overthinker.bot.speech.ResponseSpeechSequencer
 import org.junit.Assert.assertEquals
@@ -11,6 +12,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SpeechNarrationTest {
+    @Test
+    fun performanceCueTracksCompletionReplacementAndEngineErrorWithoutFaceCallbacks() {
+        val playback = FakePlayback()
+        val events = mutableListOf<String>()
+        fun cue(label: String) = PlaybackCue { events += "$label finished $it" }
+        val old = cue("old")
+        playback.sequencer.speakCue("Old line.", old)
+        val oldId = playback.utterances.last().id
+        playback.sequencer.onUtteranceStart(oldId)
+        val current = cue("new")
+        playback.sequencer.speakCue("New line.", current)
+        val newId = playback.utterances.last().id
+        assertFalse(playback.sequencer.onUtteranceDone(oldId))
+        playback.sequencer.cancelCue(old)
+        playback.sequencer.onUtteranceStart(newId)
+        playback.sequencer.onUtteranceDone(newId)
+        playback.sequencer.speakCue("Error line.", cue("error"))
+        playback.sequencer.onUtteranceError(playback.utterances.last().id, -1)
+        assertEquals(listOf("old finished false", "new finished true", "error finished false"), events)
+    }
+
     @Test
     fun mainFlushesFirstAndMonologueAddsOnlyAfterMainDoneAndPause() {
         val playback = FakePlayback()

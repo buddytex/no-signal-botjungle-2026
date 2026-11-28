@@ -2,6 +2,7 @@ package com.overthinker.bot.ui
 
 import androidx.compose.ui.graphics.Color
 import com.overthinker.bot.RobotDiagnosticsState
+import com.overthinker.bot.hardware.esp32.BenchPhase
 import com.overthinker.bot.core.DataSource
 import com.overthinker.bot.core.RobotOperatingState
 import com.overthinker.bot.core.SafetyEvent
@@ -57,6 +58,7 @@ internal enum class FaceExpression(
     BONK(1.11f, .99f, -.20f, -.43f, 17f, .49f),
     OBSTACLE_SURPRISE(1.17f, .97f, .70f, -.13f, -11f, .61f),
     RECOVERING(.54f, .67f, .07f, .23f, 10f, .87f),
+    SHIVERING(1.31f, 1.17f, .02f, -.09f, 4f, .31f),
     SPEAKING(.88f, .79f, .10f, -.06f, 2f, 1.06f);
 
     companion object {
@@ -125,6 +127,25 @@ internal enum class OperationStage(
 }
 
 internal object OverthinkerExpressionEngine {
+    fun priorityFace(
+        safetyAlert: Boolean,
+        phase: BenchPhase,
+        panicDemo: Boolean,
+        performance: FaceExpression?
+    ): FaceExpression? = benchFace(safetyAlert, phase, panicDemo) ?: performance
+
+    fun benchFace(safetyAlert: Boolean, phase: BenchPhase, panicDemo: Boolean): FaceExpression? {
+        if (safetyAlert || phase == BenchPhase.STOPPING || phase == BenchPhase.ERROR) return FaceExpression.ALERT
+        if (!panicDemo) return null
+        return when (phase) {
+            BenchPhase.STARTING -> FaceExpression.PANIC
+            BenchPhase.SHIVERING -> FaceExpression.SHIVERING
+            BenchPhase.RECOVERING -> FaceExpression.RECOVERING
+            BenchPhase.IDLE -> FaceExpression.IDLE
+            else -> null
+        }
+    }
+
     val demoThreat = FictionalThreat(
         "RICE REVOLUTION",
         "Critical agricultural threat detected. The rice is organising."

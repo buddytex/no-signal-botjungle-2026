@@ -1,6 +1,7 @@
 package com.overthinker.bot.ai
 
 import com.google.gson.annotations.SerializedName
+import com.overthinker.bot.behaviour.FoodPerformance
 
 data class GeminiTurn(
     val role: String,
@@ -22,7 +23,8 @@ data class OverthinkerResponse(
     val confidence: Double,
     @SerializedName("blocked_by") val blockedBy: String?,
     val speech: String,
-    @SerializedName("inner_monologue") val innerMonologue: String
+    @SerializedName("inner_monologue") val innerMonologue: String,
+    val performance: FoodPerformance? = null
 )
 
 class InvalidOverthinkerResponse(message: String) : Exception(message)

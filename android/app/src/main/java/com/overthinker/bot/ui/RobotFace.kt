@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -41,8 +42,6 @@ import kotlin.random.Random
 @Composable
 internal fun RobotFace(
     requestedExpression: FaceExpression,
-    talking: Boolean,
-    wordRange: IntRange?,
     wink: Int,
     modifier: Modifier = Modifier,
     retroEyeScale: Float = 1f,
@@ -57,26 +56,21 @@ internal fun RobotFace(
 ) {
     val glassesDrop = remember { Animatable(if (glassesInitiallyLanded) 1f else 0f) }
     val glassesLanded by remember { derivedStateOf { glassesDrop.value >= 1f } }
-    val showGlasses = requestedExpression != FaceExpression.ALERT &&
+    val shivering = requestedExpression == FaceExpression.SHIVERING
+    val showGlasses = !shivering && requestedExpression != FaceExpression.ALERT &&
         (operationActive || requestedExpression == FaceExpression.OPERATION_MODE ||
             requestedExpression == FaceExpression.TARGET_LOCK)
-    val showNoveltyGlasses = noveltyGlasses && !showGlasses && requestedExpression != FaceExpression.ALERT &&
+    val showNoveltyGlasses = !shivering && noveltyGlasses && !showGlasses && requestedExpression != FaceExpression.ALERT &&
         requestedExpression != FaceExpression.SERIOUS_AGENT
     val expression = if (showGlasses && glassesLanded) FaceExpression.SERIOUS_AGENT else requestedExpression
     LaunchedEffect(showGlasses) {
         glassesDrop.animateTo(if (showGlasses) 1f else 0f, tween(if (showGlasses) 420 else 210))
     }
     val quick = expression in setOf(FaceExpression.SHOCKED, FaceExpression.SURPRISED,
-        FaceExpression.PANIC, FaceExpression.ALERT, FaceExpression.OBSTACLE_SURPRISE)
+        FaceExpression.PANIC, FaceExpression.SHIVERING, FaceExpression.ALERT, FaceExpression.OBSTACLE_SURPRISE)
     val lidTiming = if (quick) 100 else 340
     val retroMouth by animateFloatAsState(
-        when (expression) {
-            FaceExpression.SHOCKED, FaceExpression.MIND_BLOWN, FaceExpression.PANIC -> 1.3f
-            FaceExpression.SCHEMING, FaceExpression.MISCHIEVOUS, FaceExpression.CONFIDENT -> .05f
-            FaceExpression.ANXIOUS, FaceExpression.SUSPICIOUS, FaceExpression.SLEEPING -> .16f
-            else -> .8f
-        },
-        tween(lidTiming), label = "retro mouth opening"
+        faceMouthOpening(expression), tween(lidTiming), label = "retro mouth opening"
     )
     val eyeMark by animateFloatAsState(
         when (expression) {
@@ -124,7 +118,6 @@ internal fun RobotFace(
     val leftWink = remember { Animatable(1f) }
     val driftX = remember { Animatable(0f) }
     val driftY = remember { Animatable(0f) }
-    val syllable = remember { Animatable(0f) }
     var phase by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(Unit) {
@@ -162,7 +155,7 @@ internal fun RobotFace(
             leftWink.animateTo(1f, tween(220))
         }
     }
-    LaunchedEffect(expression, talking) {
+    LaunchedEffect(expression) {
         driftX.snapTo(0f)
         driftY.snapTo(0f)
         if (expression == FaceExpression.SLEEPING) return@LaunchedEffect
@@ -174,20 +167,11 @@ internal fun RobotFace(
             } else {
                 driftY.animateTo(-.24f, tween(280))
             }
-            delay(if (talking) 320 else 580)
+            delay(580)
             driftX.animateTo(0f, tween(330))
             driftY.animateTo(0f, tween(330))
         }
     }
-    LaunchedEffect(talking, wordRange) {
-        if (talking && wordRange != null) {
-            syllable.snapTo(1f)
-            syllable.animateTo(.15f, tween(190))
-        } else {
-            syllable.snapTo(0f)
-        }
-    }
-
     Canvas(modifier) {
         val recoil = (1f - impact.value) * sin(impact.value * 28f)
         val center = Offset(size.width * (.5f + recoil * .023f), size.height * .47f)
@@ -207,7 +191,10 @@ internal fun RobotFace(
         }
         val sweep = sin(time * 2.6f)
         val tactical = requestedExpression == FaceExpression.SCANNING || requestedExpression == FaceExpression.OPERATION_MODE
+        val eyeQuiver = if (shivering) shiverWave(time, 7) else 0f
+        val eyeTilt = eyeQuiver * 1.4f
         val motionX = when (expression) {
+            FaceExpression.SHIVERING -> shiverWave(time, 1) * .08f + shiverWave(time, 2) * .035f
             FaceExpression.PANIC, FaceExpression.PARANOID -> sin(time * 11f) * .36f
             FaceExpression.SCARED -> sin(time * 7f) * .14f
             FaceExpression.SCHEMING -> sin(time * 1.55f) * .34f
@@ -227,7 +214,11 @@ internal fun RobotFace(
         val glitch = expression == FaceExpression.GLITCHING && sin(time * 5f) > .65f
         val flicker = if (glitch && sin(time * 17f) > .15f) .36f else 1f
         val gx = gazeX + motionX
-        val gy = gazeY + if (expression == FaceExpression.CONFIDENT || expression == FaceExpression.SERIOUS_AGENT) 0f else driftY.value
+        val gy = gazeY + when (expression) {
+            FaceExpression.SHIVERING -> shiverWave(time, 1, .7f) * .055f
+            FaceExpression.CONFIDENT, FaceExpression.SERIOUS_AGENT -> 0f
+            else -> driftY.value
+        }
         val sparkle = when (expression) {
             FaceExpression.EXCITED, FaceExpression.PLEADING, FaceExpression.PROUD,
             FaceExpression.HAPPY, FaceExpression.MISCHIEVOUS, FaceExpression.MISSION_SUCCESS -> true
@@ -246,9 +237,9 @@ internal fun RobotFace(
         }
         val retroGazeY = gy * eyeHeight * .10f
         val leftEye = Offset(center.x - spread + retroGazeX,
-            eyesY + retroGazeY - if (expression == FaceExpression.CURIOUS) unit * .018f else 0f)
+            eyesY + retroGazeY + unit * eyeQuiver * .003f - if (expression == FaceExpression.CURIOUS) unit * .018f else 0f)
         val rightEye = Offset(center.x + spread + retroGazeX,
-            eyesY + retroGazeY + if (expression == FaceExpression.MISCHIEVOUS) unit * .035f else 0f)
+            eyesY + retroGazeY - unit * eyeQuiver * .0025f + if (expression == FaceExpression.MISCHIEVOUS) unit * .035f else 0f)
         val leftGaze = if (expression == FaceExpression.CONFUSED || expression == FaceExpression.DEEP_THINKING) -.33f else .07f
         val rightGazeY = if (expression == FaceExpression.DEEP_THINKING) gy + .69f else gy
         val lock = requestedExpression == FaceExpression.TARGET_LOCK
@@ -263,13 +254,17 @@ internal fun RobotFace(
             }
         }
         drawEye(
-            leftEye, eyeWidth, eyeHeight * left * leftBlink * leftWink.value * impact.value * (1f + alternating),
-            tilt + glassesTilt, gx + leftGaze, gy, pupil, sparkle, curve, scan, lock, eyeMark
+            leftEye, eyeWidth, eyeHeight * left * leftBlink * (if (shivering) 1f else leftWink.value) * impact.value * (1f + alternating),
+            tilt + glassesTilt + eyeTilt, gx + leftGaze, gy, pupil, sparkle,
+            if (shivering) 0f else curve, scan, lock, if (shivering) 0f else eyeMark,
+            showPupil = shivering
         )
         fun drawRightEye() {
             drawEye(
                 rightEye, eyeWidth, eyeHeight * right * rightBlink * impact.value * flicker * (1f - alternating),
-                -tilt - glassesTilt, gx - .07f, rightGazeY, pupil, sparkle, curve, scan, lock, eyeMark, mirrored = true
+                -tilt - glassesTilt + eyeTilt, gx - .07f, rightGazeY, pupil, sparkle,
+                if (shivering) 0f else curve, scan, lock, if (shivering) 0f else eyeMark,
+                mirrored = true, showPupil = shivering
             )
         }
         drawRightEye()
@@ -291,29 +286,35 @@ internal fun RobotFace(
         if (showNoveltyGlasses && glassesDrop.value <= 0f) {
             drawNoveltyGlasses(leftEye, rightEye, eyeWidth, eyeHeight)
         }
-        if (glassesDrop.value > 0f) {
+        if (!shivering && glassesDrop.value > 0f) {
             drawOperationGlasses(leftEye, rightEye, eyeWidth, eyeHeight, glassesDrop.value,
                 if (radarTransition) .36f + radarAperture * .12f else 1f)
         }
 
-        val voice = when {
-            !talking -> 0f
-            wordRange != null -> syllable.value
-            else -> .48f + sin(time * 17f) * .38f
-        }
         if (showRetroMouth) {
             val mouthUnit = unit * retroMouthScale.coerceIn(.60f, 1.35f)
-            val opening = if (talking) .30f + voice * .95f else retroMouth
+            val opening = retroMouth
             val mouthCenter = center + Offset(retroGazeX * .4f, unit * .23f)
-            drawRetroMouth(mouthCenter, mouthUnit, opening, expression, talking)
+            if (shivering) {
+                drawShiveringMouth(mouthCenter, mouthUnit, time)
+            } else {
+                drawRetroMouth(mouthCenter, mouthUnit, opening, expression)
+            }
         }
     }
+}
+
+internal fun faceMouthOpening(expression: FaceExpression): Float = when (expression) {
+    FaceExpression.SHOCKED, FaceExpression.MIND_BLOWN, FaceExpression.PANIC -> 1.3f
+    FaceExpression.SCHEMING, FaceExpression.MISCHIEVOUS, FaceExpression.CONFIDENT -> .05f
+    FaceExpression.ANXIOUS, FaceExpression.SUSPICIOUS, FaceExpression.SLEEPING -> .16f
+    else -> .8f
 }
 
 private fun DrawScope.drawEye(
     center: Offset, width: Float, height: Float, tilt: Float,
     gazeX: Float, gazeY: Float, pupilSize: Float, sparkle: Boolean,
-    curve: Float, scan: Float?, lock: Boolean, mark: Float, mirrored: Boolean = false
+    curve: Float, scan: Float?, lock: Boolean, mark: Float, mirrored: Boolean = false, showPupil: Boolean = false
 ) {
     rotate(tilt, center) {
         val x = center.x
@@ -355,6 +356,10 @@ private fun DrawScope.drawEye(
             clipPath(outline) {
                 val iris = center + Offset(gazeX * w * .55f, gazeY * h * .58f)
                 val radius = min(w * .56f, h * .72f) * pupilSize
+                if (showPupil) {
+                    drawCircle(RetroScreen, radius * 1.7f, iris)
+                    drawCircle(RetroInk, radius * .68f, iris)
+                }
                 if (sparkle || pupilSize > 1.35f) {
                     val gleam = min(cell * 1.6f, radius * .24f)
                     drawCircle(RetroScreen, gleam, iris + Offset(-radius * .4f, -radius * .38f))
@@ -392,8 +397,30 @@ private fun steppedLid(path: Path, cell: Float): Path {
 
 private val RetroScreen = Color(0xFFC8E5BD)
 private val RetroInk = Color(0xFF102C25)
+// Integer frequencies keep the waveform continuous when the face clock wraps each minute.
+private fun shiverWave(seconds: Float, hz: Int, phase: Float = 0f): Float =
+    sin(seconds * hz * 6.2831855f + phase)
+
+private val shiverMouthX = floatArrayOf(-.17f, -.127f, -.081f, -.036f, .01f, .057f, .102f, .137f, .17f)
+private val shiverMouthY = floatArrayOf(-.004f, -.023f, .023f, -.029f, .021f, -.021f, .026f, -.015f, .005f)
+
+internal fun shiverMouthPoint(index: Int, seconds: Float): Offset {
+    val quiverX = shiverWave(seconds, 11, index * .52f) * .004f
+    val quiverY = shiverWave(seconds, 13, index * .96f) * .006f
+    return Offset(shiverMouthX[index] + quiverX, shiverMouthY[index] + quiverY)
+}
+
+private fun DrawScope.drawShiveringMouth(center: Offset, unit: Float, seconds: Float) {
+    val path = Path()
+    for (index in shiverMouthX.indices) {
+        val point = center + shiverMouthPoint(index, seconds) * unit
+        if (index == 0) path.moveTo(point.x, point.y) else path.lineTo(point.x, point.y)
+    }
+    drawPath(path, RetroInk, style = Stroke(unit * .008f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+}
+
 private fun DrawScope.drawRetroMouth(
-    center: Offset, unit: Float, opening: Float, expression: FaceExpression, talking: Boolean
+    center: Offset, unit: Float, opening: Float, expression: FaceExpression
 ) {
     val width = unit * if (opening > 1f) .22f else .34f
     val stroke = unit * .010f
@@ -406,7 +433,7 @@ private fun DrawScope.drawRetroMouth(
         return
     }
     if (opening < .22f) {
-        if (!talking && expression == FaceExpression.ANXIOUS) {
+        if (expression == FaceExpression.ANXIOUS) {
             val worried = Path().apply {
                 moveTo(left, y)
                 quadraticTo(left + width * .24f, y - unit * .038f, center.x, y)
@@ -425,7 +452,7 @@ private fun DrawScope.drawRetroMouth(
     }
 
     val depth = unit * .17f * opening
-    if (!talking && (expression == FaceExpression.SHOCKED || expression == FaceExpression.SURPRISED)) {
+    if (expression == FaceExpression.SHOCKED || expression == FaceExpression.SURPRISED) {
         val gasp = Size(unit * .115f, depth * .82f)
         val topLeft = center - Offset(gasp.width / 2, gasp.height * .1f)
         drawOval(Color(0xFF255F50), topLeft, gasp)

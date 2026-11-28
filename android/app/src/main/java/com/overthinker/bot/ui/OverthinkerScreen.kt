@@ -69,17 +69,31 @@ import com.overthinker.bot.core.PersonalityMode
 import com.overthinker.bot.core.SimulationScenario
 import com.overthinker.bot.hardware.sensors.PhoneBatteryState
 import com.overthinker.bot.OverthinkerUiState
+import com.overthinker.bot.OverthinkerViewModel
+import com.overthinker.bot.behaviour.PerformanceState
+import com.overthinker.bot.blocksConversation
 import com.overthinker.bot.speech.SpeechSettingsState
 import com.overthinker.bot.speech.SpeechStatus
+import com.overthinker.bot.hardware.esp32.BenchAction
+import com.overthinker.bot.hardware.esp32.BenchParameters
+import com.overthinker.bot.hardware.esp32.BenchPhase
+import com.overthinker.bot.hardware.esp32.BenchUiState
+import com.overthinker.bot.core.SafetyEventType
 import kotlinx.coroutines.delay
 
 @Composable
-fun OverthinkerScreen(
+internal fun OverthinkerScreen(
     state: OverthinkerUiState,
+    performance: PerformanceState,
     speechStatus: SpeechStatus,
     speechSettings: SpeechSettingsState,
     phoneBattery: PhoneBatteryState,
-    onSubmit: (String) -> Unit,
+    bench: BenchUiState,
+    onConnectBench: (String, String) -> Unit,
+    onForgetBench: () -> Unit,
+    onStartBench: (BenchAction, BenchParameters) -> Boolean,
+    onCancelBench: () -> Unit,
+    onSubmit: (String) -> Boolean,
     onRetry: () -> Unit,
     onModeSelected: (PersonalityMode) -> Unit,
     onScenarioSelected: (SimulationScenario) -> Unit,
@@ -105,7 +119,6 @@ fun OverthinkerScreen(
     var reactionId by rememberSaveable { mutableIntStateOf(0) }
     var wink by rememberSaveable { mutableIntStateOf(0) }
     var sleeping by rememberSaveable { mutableStateOf(false) }
-    var observedResponse by rememberSaveable { mutableStateOf(state.latestResponseId) }
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     val resumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     val showingFace = page == CompanionPage.FACE
@@ -117,8 +130,8 @@ fun OverthinkerScreen(
     var beat by remember { mutableStateOf<FaceExpression?>(null) }
     var beats by remember { mutableStateOf(emptyList<ExpressionBeat>()) }
     var sequenceId by remember { mutableIntStateOf(0) }
-    var voicePose by remember { mutableStateOf<FaceExpression?>(null) }
-    var voiceError by remember { mutableStateOf<String?>(null) }
+    var pendingBenchAction by remember { mutableStateOf<BenchAction?>(null) }
+    val benchMoving = bench.phase == BenchPhase.STARTING || bench.phase == BenchPhase.SHIVERING
     var preview by remember { mutableStateOf<FaceExpression?>(null) }
     val safetyPose = OverthinkerExpressionEngine.safetyState(state.diagnostics)
     val lastSafetyEvent = state.diagnostics.events.firstOrNull {
@@ -126,8 +139,10 @@ fun OverthinkerScreen(
     }
     var observedSafetyEvent by remember { mutableStateOf(lastSafetyEvent) }
     val freshSafetyEvent = lastSafetyEvent != null && lastSafetyEvent != observedSafetyEvent
+    val safetyAlertEvent = freshSafetyEvent &&
+        !(bench.panicDemo && lastSafetyEvent?.type == SafetyEventType.STOP_REQUESTED)
     val audioReady by rememberUpdatedState(state.speechEnabled && speechStatus == SpeechStatus.READY &&
-        !speechSettings.isPlaybackBusy && !state.loading)
+        !speechSettings.isPlaybackBusy && !performance.active)
 
     fun react(next: FaceExpression) {
         sleeping = false
@@ -137,6 +152,7 @@ fun OverthinkerScreen(
 
     fun open(destination: CompanionPage) {
         sleeping = false
+        if (destination != CompanionPage.FACE && benchMoving) onCancelBench()
         page = destination
     }
 
@@ -157,7 +173,7 @@ fun OverthinkerScreen(
     }
 
     fun startOperation(fiction: FictionalThreat) {
-        if (safetyPose != null || freshSafetyEvent || state.loading || threat != null) return
+        if (safetyPose != null || freshSafetyEvent || performance.active || threat != null || bench.blocksConversation) return
         preview = null
         sleeping = false
         reaction = null
@@ -165,32 +181,33 @@ fun OverthinkerScreen(
         open(CompanionPage.FACE)
     }
 
+    val listening = rememberFoodListening(
+        foreground = resumed && page in setOf(CompanionPage.FACE, CompanionPage.CHAT),
+        paused = performance.active || speechSettings.isPlaybackBusy || threat != null ||
+            bench.blocksConversation || pendingBenchAction != null || safetyPose != null,
+        onTranscript = { transcript, stopListening ->
+            if (onSubmit(transcript)) {
+                abortOperation()
+                preview = null
+                if (OverthinkerViewModel.isImmediateStop(transcript)) stopListening()
+            }
+        }
+    )
+
     fun submit(message: String) {
-        voicePose = null
-        voiceError = null
-        abortOperation()
-        onSubmit(message)
-        if (!message.equals("Stop", ignoreCase = true)) {
-            play(OverthinkerExpressionEngine.onMessage(message))
+        if (onSubmit(message)) {
+            abortOperation()
+            preview = null
+            if (OverthinkerViewModel.isImmediateStop(message)) listening.stop()
         }
     }
 
     fun stop() {
-        onSubmit("Stop")
-        preview = null
-        abortOperation()
-        react(FaceExpression.ALERT)
+        listening.stop()
+        pendingBenchAction = null
+        submit("Stop")
+        if (!bench.panicDemo) react(FaceExpression.ALERT)
     }
-
-    val startVoice = rememberVoiceInput(
-        active = lifecycleState.isAtLeast(Lifecycle.State.STARTED) && page == CompanionPage.CHAT && !state.loading,
-        onEvent = { voicePose = OverthinkerExpressionEngine.voicePose(it) },
-        onError = { voiceError = it },
-        onTranscript = { transcript ->
-            input = transcript
-            OverthinkerExpressionEngine.voiceReaction(transcript).takeIf { it.isNotEmpty() }?.let(::play)
-        }
-    )
 
     BackHandler(!showingFace || threat != null || preview != null) {
         when {
@@ -206,12 +223,6 @@ fun OverthinkerScreen(
             reaction = null
         }
     }
-    LaunchedEffect(voicePose) {
-        if (voicePose in setOf(FaceExpression.CONFIDENT, FaceExpression.CONFUSED, FaceExpression.SUSPICIOUS)) {
-            delay(950)
-            voicePose = null
-        }
-    }
     LaunchedEffect(sequenceId) {
         for (step in beats) {
             beat = step.expression
@@ -221,7 +232,8 @@ fun OverthinkerScreen(
     }
     LaunchedEffect(safetyPose, lastSafetyEvent) {
         observedSafetyEvent = lastSafetyEvent
-        if (safetyPose != null || freshSafetyEvent) {
+        if (safetyPose != null || safetyAlertEvent) {
+            onCancelBench()
             abortOperation()
             preview = null
             react(FaceExpression.ALERT)
@@ -231,19 +243,6 @@ fun OverthinkerScreen(
         if (!resumed || !showingFace) {
             if (threat != null) abortOperation() else onCancelTheaterSpeech()
             preview = null
-        }
-    }
-    LaunchedEffect(state.latestResponseId) {
-        if (state.latestResponseId != observedResponse) {
-            observedResponse = state.latestResponseId
-            reaction = null
-            if (state.latestResponseId != null && state.decision != "STOP" && safetyPose == null) {
-                val fictional = OverthinkerExpressionEngine.classifyFiction(
-                    listOfNotNull(state.latestSpeech, state.latestSpeechMonologue).joinToString(" ")
-                )
-                if (fictional != null && resumed) startOperation(fictional)
-                else play(OverthinkerExpressionEngine.onResponse(state.emotion))
-            }
         }
     }
     LaunchedEffect(threat, resumed, safetyPose) {
@@ -288,25 +287,47 @@ fun OverthinkerScreen(
         stage = null
         threat = null
     }
-    LaunchedEffect(showingFace, resumed, sleepSeconds, state.loading, talking, reactionId, wink, state.latestResponseId, threat, preview) {
+    LaunchedEffect(showingFace, resumed, sleepSeconds, performance.active, talking, reactionId, wink, threat, preview) {
         sleeping = false
-        if (showingFace && resumed && sleepSeconds > 0 && !state.loading && !talking && threat == null && preview == null) {
+        if (showingFace && resumed && sleepSeconds > 0 && !performance.active && !talking && threat == null && preview == null) {
             delay(sleepSeconds * 1000L)
             sleeping = true
         }
     }
 
-    val expression = (FaceExpression.ALERT.takeIf { freshSafetyEvent } ?: safetyPose) ?: reaction.takeIf { it == FaceExpression.ALERT }
-        ?: operationPose ?: stage?.expression ?: beat ?: preview ?: voicePose ?: reaction
+    pendingBenchAction?.let { action ->
+        ConfirmBenchDemo(
+            action,
+            ready = bench.connected && bench.telemetry?.ready == true && !benchMoving &&
+                !performance.active && bench.phase != BenchPhase.STOPPING && safetyPose == null && !freshSafetyEvent,
+            onDismiss = { pendingBenchAction = null },
+            onStart = { parameters ->
+                if (onStartBench(action, parameters)) {
+                    abortOperation()
+                    preview = null
+                    reaction = null
+                    open(CompanionPage.FACE)
+                    pendingBenchAction = null
+                }
+            }
+        )
+    }
+
+    val expression = OverthinkerExpressionEngine.priorityFace(
+        safetyAlert = safetyAlertEvent || safetyPose != null || reaction == FaceExpression.ALERT,
+        phase = bench.phase,
+        panicDemo = bench.panicDemo,
+        performance = performance.expression
+    ) ?: operationPose ?: stage?.expression ?: beat ?: preview ?: reaction
         ?: when {
-            talking -> FaceExpression.SPEAKING
             state.loading -> FaceExpression.OVERTHINKING
             sleeping -> FaceExpression.SLEEPING
+            performance.topic != null -> FaceExpression.IDLE
             else -> FaceExpression.fromEmotion(state.emotion)
         }
     Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF090E21)) {
         if (showingFace) {
-            val visibleThreat = threat.takeUnless { expression == FaceExpression.ALERT }
+            val visibleThreat = threat.takeUnless { expression == FaceExpression.ALERT || bench.panicDemo || performance.active }
             val visibleStage = stage.takeIf { visibleThreat != null }
             val radarActive = visibleStage == OperationStage.ANALYSE
             val radarTransition = visibleStage == OperationStage.RADAR_CLOSING ||
@@ -327,9 +348,7 @@ fun OverthinkerScreen(
                         radarTransition = radarTransition,
                         glassesInitiallyLanded = (visibleStage?.ordinal ?: -1) > OperationStage.ANALYSE.ordinal,
                         noveltyGlasses = noveltyGlasses,
-                        talking = talking,
-                        wordRange = speechSettings.currentWordRange,
-                        wink = if (reaction == FaceExpression.CURIOUS) wink else 0,
+                        wink = if (!performance.active && reaction == FaceExpression.CURIOUS) wink else 0,
                         modifier = Modifier.fillMaxSize()
                             .semantics {
                                 contentDescription = "OVERTHINKER, ${expression.name.lowercase()}"
@@ -376,6 +395,9 @@ fun OverthinkerScreen(
                         fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                     Text(
                         when {
+                            benchMoving -> "Bench demo · ${bench.telemetry?.completedCycles ?: 0} cycles complete"
+                            performance.simulatedWall -> "Simulated wall inspection"
+                            listening.enabled -> listening.status.label
                             talking -> "Speaking"
                             state.loading -> "Overthinking…"
                             sleeping -> "Sleeping"
@@ -395,7 +417,17 @@ fun OverthinkerScreen(
                         TextButton(onClick = { preview = null }) { Text("End preview", color = faceText) }
                     } else if (threat == null) {
                         TextButton(onClick = { startOperation(OverthinkerExpressionEngine.demoThreat) },
-                            enabled = safetyPose == null && !state.loading) { Text("Operation demo", color = faceText) }
+                            enabled = safetyPose == null && !performance.active) { Text("Operation demo", color = faceText) }
+                    }
+                    if (!benchMoving) {
+                        TextButton(onClick = { pendingBenchAction = BenchAction.PANIC_SHIVER }, enabled = !performance.active) {
+                            Text("PANIC DEMO", color = faceText)
+                        }
+                    } else {
+                        TextButton(onClick = onCancelBench) { Text("Cancel demo", color = faceText) }
+                    }
+                    TextButton(onClick = listening.toggle) {
+                        Text(if (listening.enabled) "Stop listening" else "Food listening", color = faceText)
                     }
                     TextButton(onClick = { open(CompanionPage.CHAT) }) { Text("Chat", color = faceText) }
                     TextButton(onClick = { open(CompanionPage.CONTROLS) }) { Text("Controls", color = faceText) }
@@ -431,8 +463,6 @@ fun OverthinkerScreen(
                             RobotFace(
                                 requestedExpression = expression,
                                 noveltyGlasses = noveltyGlasses,
-                                talking = talking,
-                                wordRange = speechSettings.currentWordRange,
                                 wink = 0,
                                 modifier = Modifier.weight(.58f).fillMaxHeight()
                             )
@@ -500,6 +530,31 @@ fun OverthinkerScreen(
                                     }
                                 }
                                 CompanionPage.DIAGNOSTICS -> {
+                                    SectionLabel("FOOD PERFORMANCE", performance.phase.name.replace('_', ' '))
+                                    Text(
+                                        listOfNotNull(
+                                            listening.status.label,
+                                            performance.topic?.let { "${it.name} · ${it.category.name.lowercase()}" },
+                                            "Gemini ${state.geminiStatus.name.lowercase().replace('_', ' ')}",
+                                            expression.name.replace('_', ' '),
+                                            performance.reaction?.name?.replace('_', ' '),
+                                            "Wall ${if (performance.simulatedWall) "simulated" else "inactive"}",
+                                            "Verified performance capability · stationary"
+                                        ).joinToString(" · "), color = White
+                                    )
+                                    RobotBenchPanel(bench, onConnectBench, onForgetBench)
+                                    if (bench.connected && bench.telemetry?.ready == true) {
+                                        Text("Wheels-lifted movement checks", color = White)
+                                        Row(Modifier.horizontalScroll(rememberScrollState())) {
+                                            BenchAction.entries.filter {
+                                                it != BenchAction.HEARTBEAT && it != BenchAction.CANCEL && it != BenchAction.STOP
+                                            }.forEach { action ->
+                                                TextButton(onClick = { pendingBenchAction = action }) {
+                                                    Text(action.name.replace('_', ' '))
+                                                }
+                                            }
+                                        }
+                                    }
                                     StatusStrip(state.emotion, state.decision, state.confidence)
                                     InnerMonologuePanel(state.innerMonologue)
                                     SimulationPanel(state.selectedScenario) { scenario ->
@@ -518,6 +573,11 @@ fun OverthinkerScreen(
                                     }
                                     EngineeringStatusPanel(
                                         diagnostics = state.diagnostics,
+                                        emotion = performance.emotion?.name ?: state.emotion,
+                                        expression = performance.expression ?: expression,
+                                        performance = performance,
+                                        bench = bench,
+                                        speechSpeaking = speechSettings.isSpeaking,
                                         phoneBattery = phoneBattery,
                                         idlePersonalityEnabled = state.idlePersonalityEnabled,
                                         relativeYawDegrees = state.diagnostics.relativeYawDegrees,
@@ -532,14 +592,14 @@ fun OverthinkerScreen(
                     }
                 }
                 if (page == CompanionPage.CHAT) {
-                    voiceError?.let { Text(it, color = Amber, fontSize = 11.sp) }
+                    Text(listening.status.label, color = Muted, fontSize = 11.sp)
                     MessageComposer(
-                        onVoice = startVoice,
+                        onVoice = listening.toggle,
+                        listening = listening.enabled,
                         value = input,
                         onValueChange = { input = it },
-                        enabled = !state.loading,
                         onSend = {
-                            if (input.isNotBlank() && !state.loading) {
+                            if (input.isNotBlank()) {
                                 submit(input)
                                 input = ""
                             }
@@ -547,7 +607,7 @@ fun OverthinkerScreen(
                     )
                 }
                 Text(
-                    "SIMULATION MODE · NO HARDWARE CONNECTED",
+                    "AUTONOMOUS CONTROL · SIMULATION ONLY",
                     color = Amber, fontSize = 9.sp,
                     modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 4.dp)
                 )
@@ -593,7 +653,7 @@ private enum class CompanionPage { FACE, CHAT, CONTROLS, DIAGNOSTICS }
 private fun MessageComposer(
     value: String,
     onValueChange: (String) -> Unit,
-    enabled: Boolean,
+    listening: Boolean,
     onVoice: () -> Unit,
     onSend: () -> Unit
 ) {
@@ -610,27 +670,25 @@ private fun MessageComposer(
             modifier = Modifier.weight(1f).padding(vertical = 8.dp),
             textStyle = TextStyle(color = White, fontSize = 14.sp, lineHeight = 19.sp),
             maxLines = 4,
-            enabled = enabled,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { onSend() }),
             decorationBox = { innerTextField ->
                 Box {
                     if (value.isEmpty()) {
-                        Text("Give me something to overthink…", color = Muted, fontSize = 13.sp)
+                        Text("Mention a food…", color = Muted, fontSize = 13.sp)
                     }
                     innerTextField()
                 }
             }
         )
-        TextButton(onClick = onVoice, enabled = enabled) { Text("Mic") }
+        TextButton(onClick = onVoice) { Text(if (listening) "Stop listening" else "Food listening") }
         Spacer(Modifier.width(8.dp))
         Box(
             modifier = Modifier.size(42.dp).clip(CircleShape)
-                .background(if (enabled) Cyan else Muted)
-                .clickable(enabled = enabled, onClick = onSend),
+                .background(Cyan).clickable(onClick = onSend),
             contentAlignment = Alignment.Center
         ) {
-            Text(if (enabled) "↑" else "…", color = Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Text("↑", color = Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
         }
     }
 }

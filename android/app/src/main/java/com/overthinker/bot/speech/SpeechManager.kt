@@ -14,6 +14,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class SpeechStatus { INITIALIZING, READY, UNAVAILABLE, CLOSED }
 
@@ -175,6 +178,23 @@ class SpeechManager(context: Context) : TextToSpeech.OnInitListener {
             innerMonologue = innerMonologue
         )
         replaceSpeech(narration)
+    }
+
+    internal suspend fun playCue(text: String, emotion: String): Boolean {
+        if (_status.value != SpeechStatus.READY) return false
+        var activeCue: PlaybackCue? = null
+        return try {
+            withTimeoutOrNull(15_000L) {
+                suspendCancellableCoroutine { continuation ->
+                    val callbacks = PlaybackCue { if (continuation.isActive) continuation.resume(it) }
+                    activeCue = callbacks
+                    applyEmotionSettings(emotion)
+                    sequencer.speakCue(text, callbacks)
+                }
+            } ?: false
+        } finally {
+            activeCue?.let(sequencer::cancelCue)
+        }
     }
 
     fun speakText(text: String, emotion: String) {

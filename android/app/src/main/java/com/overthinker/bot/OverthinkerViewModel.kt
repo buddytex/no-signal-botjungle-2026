@@ -8,6 +8,9 @@ import com.overthinker.bot.ai.GeminiApiClient
 import com.overthinker.bot.ai.GeminiApiException
 import com.overthinker.bot.ai.InvalidOverthinkerResponse
 import com.overthinker.bot.ai.OverthinkerResponse
+import com.overthinker.bot.behaviour.BehaviourDirector
+import com.overthinker.bot.behaviour.FoodTopic
+import com.overthinker.bot.behaviour.PerformanceSpeech
 import com.overthinker.bot.core.PersonalityMode
 import com.overthinker.bot.core.ClearanceConfiguration
 import com.overthinker.bot.core.DataSource
@@ -22,16 +25,12 @@ import com.overthinker.bot.core.SafetyConfiguration
 import com.overthinker.bot.core.SafetyEvent
 import com.overthinker.bot.core.SafetyEventLogger
 import com.overthinker.bot.core.SafetyEventType
-import com.overthinker.bot.core.SafetyVerdict
-import com.overthinker.bot.core.RobotGeometry
-import com.overthinker.bot.core.UnverifiedEsp32Transport
 import com.overthinker.bot.core.SafetyResult
 import com.overthinker.bot.core.RobotContext
 import com.overthinker.bot.core.SafetySupervisor
 import com.overthinker.bot.core.SimulationManager
 import com.overthinker.bot.core.SimulationScenario
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -63,7 +62,7 @@ data class OverthinkerUiState(
         ChatMessage(
             id = 0,
             speaker = ChatSpeaker.ROBOT,
-            text = "Hello. I am OVERTHINKER. Give me a simple instruction and I will make it unnecessarily complicated.",
+            text = "Hello. I am OVERTHINKER. Mention a food and I will make it unnecessarily complicated.",
             detail = "BOOT SEQUENCE"
         )
     ),
@@ -77,10 +76,6 @@ data class OverthinkerUiState(
         "I am ready to think. This is already taking longer than expected.",
     val loading: Boolean = false,
     val speechEnabled: Boolean = false,
-    val latestSpeech: String? = null,
-    val latestSpeechMonologue: String? = null,
-    val latestSpeechEmotion: String? = null,
-    val latestResponseId: Long? = null,
     val diagnostics: RobotDiagnosticsState = RobotDiagnosticsState(),
     val idlePersonalityEnabled: Boolean = true
 )
@@ -98,12 +93,10 @@ data class RobotDiagnosticsState(
 )
 
 private data class PendingTurn(
-    val requestHistory: List<com.overthinker.bot.ai.GeminiTurn>,
-    val userMessage: String,
+    val food: FoodTopic,
     val expectedScanId: String,
     val context: RobotContext,
     val supervisor: com.overthinker.bot.core.SupervisorDecision,
-    val conversationOnly: Boolean,
     val mode: PersonalityMode
 )
 
@@ -152,7 +145,13 @@ class OverthinkerViewModel(
     private var idleJob: Job? = null
     private var idleIndex = 0
     private var currentRobotContext: RobotContext? = null
-    private var lastSpeechResponseId: Long? = null
+    private val director = BehaviourDirector(viewModelScope)
+    internal val performance = director.state
+
+    internal fun setPerformanceSpeech(speech: PerformanceSpeech?) = director.setSpeech(speech)
+
+    private val performanceSafetyBlocked: Boolean
+        get() = robotStateManager.state.value in setOf(RobotOperatingState.ESTOP_LATCHED, RobotOperatingState.FAULT)
 
     val apiKeyConfigured: Boolean
         get() = com.overthinker.bot.BuildConfig.GEMINI_API_KEY.isNotBlank()
@@ -178,7 +177,8 @@ class OverthinkerViewModel(
 
     fun setScenario(scenario: SimulationScenario) {
         if (_state.value.selectedScenario == scenario) return
-        cancelPendingForContextChange("Simulation scenario changed.")
+        cancelPerformance()
+        commandManager.invalidateOutstanding("Simulation scenario changed.")
         eventLogger.record(
             SafetyEventType.DATA_SOURCE_CHANGED,
             "Simulation scenario changed to ${scenario.label}.",
@@ -196,13 +196,6 @@ class OverthinkerViewModel(
 
     fun setSpeechEnabled(enabled: Boolean) {
         _state.value = _state.value.copy(speechEnabled = enabled)
-    }
-
-    @Synchronized
-    fun consumeResponseForSpeech(responseId: Long): Boolean {
-        if (lastSpeechResponseId?.let { responseId <= it } == true) return false
-        lastSpeechResponseId = responseId
-        return true
     }
 
     fun setIdlePersonalityEnabled(enabled: Boolean) {
@@ -254,11 +247,17 @@ class OverthinkerViewModel(
             )
         }
         _state.value = _state.value.copy(diagnostics = diagnostics(context))
+        if (context.source == DataSource.REAL && (context.scan?.valid != true || context.scan.stale)) {
+            cancelPerformance()
+        }
         }
     }
 
     fun updateHardwareStatus(lidarConnected: Boolean, esp32Connected: Boolean) {
         val previous = _state.value.diagnostics
+        if ((previous.lidarStatus.startsWith("CONNECTED") && !lidarConnected) ||
+            (previous.esp32Status.startsWith("CONNECTED") && !esp32Connected)
+        ) cancelPerformance()
         if (previous.lidarStatus.startsWith("CONNECTED") && !lidarConnected) {
             eventLogger.record(SafetyEventType.LIDAR_DISCONNECTED, "LiDAR disconnected.")
         } else if (!previous.lidarStatus.startsWith("CONNECTED") && lidarConnected) {
@@ -285,14 +284,29 @@ class OverthinkerViewModel(
 
     fun exportDiagnostics(): String = eventLogger.exportText()
 
-    fun submit(message: String) {
+    fun submit(
+        message: String,
+        dispatchHardwareStop: (() -> Boolean)? = null,
+        benchBlocked: Boolean = false
+    ): Boolean {
         val trimmed = message.trim()
-        if (trimmed.isEmpty()) return
-        if (isImmediateStop(trimmed)) {
-            handleImmediateStop(trimmed)
-            return
-        }
-        if (_state.value.loading) return
+        if (trimmed.isEmpty()) return false
+        var admitted = false
+        director.admit(
+            trimmed, ::isImmediateStop, performanceSafetyBlocked || benchBlocked,
+            onStop = {
+                handleImmediateStop(trimmed, dispatchHardwareStop)
+                admitted = true
+            },
+            onAccepted = { id, topic ->
+                beginFoodTurn(trimmed, id, topic)
+                admitted = true
+            }
+        )
+        return admitted
+    }
+
+    private fun beginFoodTurn(trimmed: String, id: Long, topic: FoodTopic) {
         idleJob?.cancel()
 
         val repeat = repeatTracker.record(trimmed)
@@ -304,7 +318,7 @@ class OverthinkerViewModel(
         val supervisor = safetySupervisor.evaluate(
             userMessage = trimmed,
             context = context,
-            conversationOnly = scenario == SimulationScenario.CONVERSATION_ONLY
+            conversationOnly = true
         )
         val prompt = safetySupervisor.formatPromptContext(
             userMessage = trimmed,
@@ -314,14 +328,12 @@ class OverthinkerViewModel(
             robotContext = context,
             supervisor = supervisor
         )
-        val request = conversationManager.begin(prompt)
+        conversationManager.begin(prompt)
         pendingTurn = PendingTurn(
-            requestHistory = request.history,
-            userMessage = trimmed,
+            food = topic,
             expectedScanId = context.scan?.scanId.orEmpty(),
             context = context,
             supervisor = supervisor,
-            conversationOnly = scenario == SimulationScenario.CONVERSATION_ONLY,
             mode = _state.value.selectedMode
         )
 
@@ -333,18 +345,20 @@ class OverthinkerViewModel(
             context.source
         )
         refreshDiagnostics()
-        runPendingTurn()
+        runPendingTurn(id)
     }
 
-    fun retry() {
-        if (_state.value.loading || pendingTurn == null || conversationManager.retry() == null) return
+    fun retry(benchBlocked: Boolean = false) {
+        val food = pendingTurn?.food ?: return
+        if (performanceSafetyBlocked || benchBlocked || conversationManager.retry() == null) return
+        val id = director.begin(food) ?: return
         _state.value = _state.value.copy(
             messages = _state.value.messages.filterNot { it.isError && it.retryable }
         )
-        runPendingTurn()
+        runPendingTurn(id)
     }
 
-    private fun runPendingTurn() {
+    private fun runPendingTurn(performanceId: Long) {
         val turn = pendingTurn ?: return
         val request = conversationManager.retry() ?: return
         val requestId = synchronized(requestStateLock) {
@@ -361,14 +375,15 @@ class OverthinkerViewModel(
             innerMonologue = "A request has arrived. I am now considering the consequences of considering it."
         )
 
-        val job = viewModelScope.launch(Dispatchers.IO) {
+        val job = viewModelScope.launch {
             try {
                 if (requestId != requestGeneration) return@launch
                 val response = apiClient.generate(
                     requestHistory = request.history,
                     expectedScanId = turn.expectedScanId,
                     supervisor = turn.supervisor,
-                    context = turn.context
+                    context = turn.context,
+                    expectedFood = turn.food
                 )
                 synchronized(requestStateLock) {
                     if (requestId != requestGeneration) return@launch
@@ -379,56 +394,33 @@ class OverthinkerViewModel(
                         turn.context.source
                     )
                     val latestContext = currentRobotContext ?: turn.context
-                    val latestPermissions = safetySupervisor.evaluate(
-                        userMessage = turn.userMessage,
-                        context = latestContext,
-                        conversationOnly = turn.conversationOnly
-                    )
                     val verdict = safetySupervisor.validateCurrentProposal(
                         gate = safetyGate,
                         response = response,
                         expectedScanIdAtRequest = turn.expectedScanId,
                         latestContext = latestContext,
-                        currentAllowedActions = latestPermissions.allowedActions
+                        currentAllowedActions = turn.supervisor.allowedActions
                     )
                     eventLogger.record(
-                        if (response.decision in latestPermissions.allowedActions) {
-                            SafetyEventType.RESPONSE_VALIDATED
-                        } else {
-                            SafetyEventType.RESPONSE_REJECTED
-                        },
-                        "Response structure validated; current permissions recalculated.",
+                        SafetyEventType.RESPONSE_VALIDATED,
+                        "Stationary food performance validated.",
                         response.scanId,
-                        latestContext.source,
-                        validationReason = verdict.reason
+                        latestContext.source
                     )
-                    if (response.decision in setOf("FORWARD", "BACKWARD", "LEFT", "RIGHT")) {
-                        val proposal = commandManager.replace(response, verdict)
-                        _state.value = _state.value.copy(
-                            diagnostics = diagnostics(latestContext).copy(
-                                safetyVerdict = if (verdict.approved) "APPROVED" else "REJECTED — ${verdict.reason}",
-                                latestCommandStatus = "${proposal.validation} · ${proposal.action} · #${proposal.sequence}"
-                            )
-                        )
-                    } else {
-                        eventLogger.record(
-                            if (verdict.approved) SafetyEventType.SAFETY_APPROVED else SafetyEventType.SAFETY_REJECTED,
-                            "No movement command authorized.",
-                            response.scanId,
-                            latestContext.source,
-                            validationReason = verdict.reason
-                        )
-                        refreshDiagnostics(verdict.reason)
-                    }
+                    refreshDiagnostics("STATIONARY · ${verdict.reason}")
                     conversationManager.complete(response)
                     pendingTurn = null
                     showResponse(response, turn.mode)
+                    director.perform(performanceId, checkNotNull(response.performance))
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 synchronized(requestStateLock) {
-                    if (requestId == requestGeneration) showError(error)
+                    if (requestId == requestGeneration) {
+                        showError(error)
+                        director.fail(performanceId)
+                    }
                 }
             } finally {
                 synchronized(requestStateLock) {
@@ -448,27 +440,23 @@ class OverthinkerViewModel(
     }
 
     private fun showResponse(response: OverthinkerResponse, mode: PersonalityMode) {
-        messageSequence += 1
-        val resolvedEmotion = moodManager.resolve(response.emotion, response.decision)
+        val resolvedEmotion = response.performance?.primaryEmotion?.name
+            ?: moodManager.resolve(response.emotion, response.decision)
         _state.value = _state.value.copy(
             geminiStatus = GeminiConnectionStatus.CONNECTED,
             emotion = resolvedEmotion,
             decision = response.decision,
             confidence = response.confidence,
-            innerMonologue = response.innerMonologue,
-            latestSpeech = response.speech,
-            latestSpeechMonologue = response.innerMonologue,
-            latestSpeechEmotion = resolvedEmotion,
-            latestResponseId = messageSequence
+            innerMonologue = response.innerMonologue
         )
         appendMessage(
             speaker = ChatSpeaker.ROBOT,
             text = response.speech,
-            detail = "${response.outcome} · ${response.commitment} · ${mode.label} · ${response.emotion}",
+            detail = "${response.outcome} · ${response.commitment} · ${mode.label} · $resolvedEmotion",
             thoughts = response.thoughts,
             reason = response.reason,
             innerMonologue = response.innerMonologue,
-            emotion = response.emotion,
+            emotion = resolvedEmotion,
             outcome = response.outcome
         )
         scheduleIdleMonologue()
@@ -549,11 +537,9 @@ class OverthinkerViewModel(
         )
     }
 
-    private fun isImmediateStop(message: String): Boolean =
-        IMMEDIATE_STOP_PATTERN.matches(normalizeStopCommand(message))
-
-    private fun handleImmediateStop(message: String) {
+    private fun handleImmediateStop(message: String, dispatchHardwareStop: (() -> Boolean)?) {
         synchronized(requestStateLock) {
+        director.cancel()
         requestGeneration += 1
         requestJob?.cancel()
         requestJob = null
@@ -565,7 +551,8 @@ class OverthinkerViewModel(
             scanId = currentRobotContext?.scan?.scanId,
             source = currentRobotContext?.source
         )
-        val stopTransportDetail = when (stopResult.transportResult) {
+        val hardwarePending = dispatchHardwareStop?.invoke() == true
+        val stopTransportDetail = if (hardwarePending) "Awaiting ESP32 acknowledgement." else when (stopResult.transportResult) {
             is SafetyResult.Approved -> "ESP32 acknowledged STOP."
             is SafetyResult.Rejected -> stopResult.transportResult.reason
         }
@@ -574,11 +561,11 @@ class OverthinkerViewModel(
             emotion = "IDLE",
             decision = "STOP",
             confidence = null,
-            innerMonologue = "I stopped the local request. The physical stop path still needs its own verified connection.",
+            innerMonologue = "I stopped the local request. $stopTransportDetail",
             diagnostics = diagnostics().copy(
                 operatingState = stopResult.operatingState,
-                safetyVerdict = "REJECTED — ESP32 STOP TRANSPORT UNVERIFIED",
-                latestCommandStatus = "STOP REQUESTED LOCALLY; NOT SENT TO MOTORS"
+                safetyVerdict = "PHYSICAL AUTONOMOUS MOVEMENT DISABLED",
+                latestCommandStatus = stopTransportDetail
             )
         )
         appendMessage(
@@ -590,15 +577,33 @@ class OverthinkerViewModel(
         if (_state.value.idlePersonalityEnabled) scheduleIdleMonologue()
     }
 
-    private fun cancelPendingForContextChange(reason: String) {
+    internal fun recordBenchStop(confirmed: Boolean, detail: String) {
         synchronized(requestStateLock) {
-        requestGeneration += 1
-        requestJob?.cancel()
-        requestJob = null
-        if (pendingTurn != null) conversationManager.cancelPending()
-        pendingTurn = null
-        commandManager.invalidateOutstanding(reason)
-        _state.value = _state.value.copy(loading = false)
+            eventLogger.record(
+                if (confirmed) SafetyEventType.ESP32_ACKNOWLEDGED else SafetyEventType.COMMAND_TIMEOUT,
+                detail,
+                source = DataSource.REAL
+            )
+            _state.value = _state.value.copy(diagnostics = diagnostics().copy(latestCommandStatus = detail))
+        }
+    }
+
+    internal fun cancelPerformance() {
+        synchronized(requestStateLock) {
+            director.cancel()
+            requestGeneration += 1
+            requestJob?.cancel()
+            requestJob = null
+            conversationManager.cancelPending()
+            pendingTurn = null
+            if (_state.value.loading) {
+                _state.value = _state.value.copy(
+                    loading = false,
+                    emotion = "IDLE",
+                    decision = "DO_NOTHING",
+                    geminiStatus = if (apiKeyConfigured) GeminiConnectionStatus.KEY_READY else GeminiConnectionStatus.KEY_NEEDED
+                )
+            }
         }
     }
 
@@ -607,7 +612,7 @@ class OverthinkerViewModel(
         if (!_state.value.idlePersonalityEnabled) return
         idleJob = viewModelScope.launch {
             delay(IDLE_DELAY_MILLIS)
-            if (!_state.value.loading && _state.value.idlePersonalityEnabled) {
+            if (!performance.value.active && _state.value.idlePersonalityEnabled) {
                 val monologue = IDLE_MONOLOGUES[idleIndex++ % IDLE_MONOLOGUES.size]
                 _state.value = _state.value.copy(
                     innerMonologue = monologue,
@@ -653,6 +658,9 @@ class OverthinkerViewModel(
             "^(?:please\\s+)?(?:stop|halt|freeze|emergency\\s+stop|cancel(?:\\s+the)?\\s+movement)" +
                 "(?:\\s+(?:now|moving|movement|please))*$"
         )
+
+        internal fun isImmediateStop(message: String): Boolean =
+            IMMEDIATE_STOP_PATTERN.matches(normalizeStopCommand(message))
 
         private fun normalizeStopCommand(value: String): String =
             value.lowercase(java.util.Locale.ROOT)

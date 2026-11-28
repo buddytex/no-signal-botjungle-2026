@@ -4,6 +4,8 @@ internal enum class PlaybackState {
     IDLE, SPEAKING_MAIN, PAUSING, SPEAKING_MONOLOGUE, COMPLETED, ERROR
 }
 
+internal class PlaybackCue(val onFinished: (Boolean) -> Unit)
+
 /** Called on the same thread for submissions, engine callbacks and scheduled work. */
 internal class ResponseSpeechSequencer(
     private val speak: (text: String, utteranceId: String, flush: Boolean) -> Boolean,
@@ -25,6 +27,7 @@ internal class ResponseSpeechSequencer(
     private var activeUtteranceId: String? = null
     private var monologue: String? = null
     private var theatrical = false
+    private var cue: PlaybackCue? = null
 
     fun speakResponse(responseId: Long?, speech: String, innerMonologue: String? = null) {
         if (responseId != null) {
@@ -53,6 +56,16 @@ internal class ResponseSpeechSequencer(
         return true
     }
 
+    fun speakCue(text: String, callbacks: PlaybackCue) {
+        interrupt()
+        cue = callbacks
+        submit(text, isMain = true)
+    }
+
+    fun cancelCue(callbacks: PlaybackCue) {
+        if (cue === callbacks) interrupt()
+    }
+
     fun trySpeakTheatrical(text: String): Boolean {
         if (isPlaybackBusy || text.isBlank()) return false
         generation += 1
@@ -75,6 +88,7 @@ internal class ResponseSpeechSequencer(
         if (next == null) {
             theatrical = false
             transition(PlaybackState.COMPLETED)
+            finishCue(true)
         } else {
             transition(PlaybackState.PAUSING)
             val currentGeneration = generation
@@ -107,6 +121,13 @@ internal class ResponseSpeechSequencer(
         stopPlayback()
         if (state != nextState) transition(nextState)
         activeResponseId = null
+        finishCue(false)
+    }
+
+    private fun finishCue(completed: Boolean) {
+        val completedCue = cue
+        cue = null
+        completedCue?.onFinished?.invoke(completed)
     }
 
     private fun submit(text: String, isMain: Boolean) {

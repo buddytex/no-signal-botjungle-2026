@@ -26,13 +26,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.overthinker.bot.RobotDiagnosticsState
+import com.overthinker.bot.behaviour.PerformanceState
 import com.overthinker.bot.core.DataSource
+import com.overthinker.bot.hardware.esp32.BenchUiState
 import com.overthinker.bot.hardware.sensors.PhoneBatteryState
 import java.util.Locale
 
 @Composable
-fun EngineeringStatusPanel(
+internal fun EngineeringStatusPanel(
     diagnostics: RobotDiagnosticsState,
+    emotion: String,
+    expression: FaceExpression,
+    performance: PerformanceState,
+    bench: BenchUiState,
+    speechSpeaking: Boolean,
     phoneBattery: PhoneBatteryState,
     idlePersonalityEnabled: Boolean,
     relativeYawDegrees: Float?,
@@ -74,6 +81,57 @@ fun EngineeringStatusPanel(
             StatusLine("ESP32", diagnostics.esp32Status)
             StatusLine("SUPERVISOR", diagnostics.safetyVerdict)
             StatusLine("COMMAND", diagnostics.latestCommandStatus)
+            StatusLine("EMOTION / EXPRESSION", "$emotion / ${expression.name}")
+            StatusLine("PERFORMANCE", "${performance.phase} · ${performance.behaviorStatus}")
+            StatusLine("ACTIVE BEHAVIOR", performance.approvedBehavior)
+            StatusLine("TTS", if (speechSpeaking) "SPEAKING" else "IDLE")
+            val telemetry = bench.telemetry
+            StatusLine(
+                "ESP32 SAFETY / READINESS",
+                telemetry?.let {
+                    when {
+                        it.active -> "BENCH ACTIVE · ${it.activeCommand}"
+                        it.activeCommand != "STOP" && !it.motorNeutral -> "${it.activeCommand} · commanded active"
+                        it.ready -> "READY · commanded neutral"
+                        else -> "${it.result} · not ready"
+                    }
+                } ?: "UNAVAILABLE"
+            )
+            StatusLine(
+                "REQUESTED MOTOR COMMAND",
+                telemetry?.let {
+                    val intensity = it.intensity.takeIf { value -> value in 1..3 }
+                        ?.let { value -> listOf("LOW", "MEDIUM", "HIGH")[value - 1] }
+                        ?: "—"
+                    "${it.activeCommand} · $intensity · " +
+                        if (it.motorNeutral) "commanded neutral" else "commanded active"
+                } ?: "UNAVAILABLE"
+            )
+            StatusLine("MOVEMENT FEEDBACK", "NOT MEASURED · NO ENCODERS")
+            StatusLine(
+                "REAR SENSOR",
+                telemetry?.let {
+                    val distance = it.rearDistanceCm.takeIf { value -> value >= 0 }
+                        ?.let { value -> "$value cm" } ?: "no distance"
+                    val age = it.rearSensorAgeMs.takeIf { value -> value >= 0 }
+                        ?.let { value -> "$value ms" } ?: "age unavailable"
+                    "$distance · ${if (it.rearSensorValid) "valid" else "invalid"} · " +
+                        "wall ${it.rearWallDetected} · $age · ${it.rearSensorError}"
+                } ?: "UNAVAILABLE"
+            )
+            StatusLine(
+                "WALL APPROACH",
+                if (telemetry?.wallApproachEnabled == true) "FIRMWARE ENABLED" else
+                    "DISABLED · SENSOR ELECTRICAL / MOUNTING / STOPPING MARGIN UNVERIFIED"
+            )
+            StatusLine(
+                "WATCHDOG",
+                telemetry?.let {
+                    "${if (it.watchdogArmed) "ARMED" else "INACTIVE"} · " +
+                        "${it.watchdogStops} stops · ${it.leaseRemainingMs} ms lease"
+                } ?: "UNAVAILABLE"
+            )
+            StatusLine("LAST STOP", telemetry?.stopResult ?: "UNAVAILABLE")
             StatusLine("IMU RELATIVE YAW", relativeYawDegrees?.let {
                 String.format(Locale.ROOT, "%.1f°", it)
             } ?: "UNAVAILABLE")

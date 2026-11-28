@@ -198,21 +198,18 @@ fun PersonalitySelector(selected: PersonalityMode, onSelect: (PersonalityMode) -
 @Composable
 fun QuickCommands(onSelect: (String) -> Unit) {
     Column {
-        SectionLabel("QUICK TEST COMMANDS", "AI ONLY · NO MOTOR CONTROL")
+        SectionLabel("FOOD PROMPTS", "TYPE OR TALK")
         Spacer(Modifier.height(7.dp))
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             listOf(
-                "Move forward",
-                "Move backward",
-                "Turn left",
-                "Turn right",
-                "Stop",
-                "Are you conscious?",
-                "Why are you thinking so much?",
-                "Tell me a joke"
+                "Apple",
+                "I like bananas",
+                "Why is pizza round?",
+                "What should I eat?",
+                "Stop"
             ).forEach { command ->
                 Text(
                     command,

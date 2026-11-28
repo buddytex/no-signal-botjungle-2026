@@ -1,0 +1,11 @@
+.pio/
+.vscode/
+build/
+managed_components/
+sdkconfig
+sdkconfig.old
+sdkconfig.esp32dev
+
+# Private Wi-Fi and OTA credentials
+main/wifi_config.h
+main/robot_control_config.h

@@ -6,6 +6,7 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.overthinker.bot.BuildConfig
+import com.overthinker.bot.behaviour.FoodTopic
 import com.overthinker.bot.core.RobotContext
 import com.overthinker.bot.core.SupervisorDecision
 import kotlinx.coroutines.Dispatchers
@@ -48,7 +49,8 @@ class GeminiApiClient(
         requestHistory: List<GeminiTurn>,
         expectedScanId: String,
         supervisor: SupervisorDecision,
-        context: RobotContext
+        context: RobotContext,
+        expectedFood: FoodTopic? = null
     ): OverthinkerResponse = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) {
             throw GeminiApiException(
@@ -62,17 +64,21 @@ class GeminiApiClient(
         val requestJson = JsonObject().apply {
             addProperty("model", model)
             addProperty("store", false)
-            addProperty("system_instruction", OverthinkerSystemPrompt.text)
+            addProperty(
+                "system_instruction",
+                if (expectedFood == null) OverthinkerSystemPrompt.text
+                else OverthinkerSystemPrompt.text + "\n\n" + FoodPerformanceContract.instruction
+            )
             add("input", interactionHistory(requestHistory))
             add("generation_config", JsonObject().apply {
                 addProperty("temperature", 0.8)
-                addProperty("max_output_tokens", 500)
+                addProperty("max_output_tokens", if (expectedFood == null) 500 else 950)
                 addProperty("thinking_level", THINKING_LEVEL)
             })
             add("response_format", JsonObject().apply {
                 addProperty("type", "text")
                 addProperty("mime_type", "application/json")
-                add("schema", responseSchema())
+                add("schema", responseSchema(expectedFood))
             })
         }
 
@@ -83,7 +89,7 @@ class GeminiApiClient(
             .post(requestJson.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
-        val responseText = executeWithRetries(request)
+        val responseText = executeWithRetries(request, redactResponseBody = expectedFood != null)
 
         val root = try {
             JsonParser.parseString(responseText)
@@ -101,11 +107,12 @@ class GeminiApiClient(
             json = outputText,
             expectedScanId = expectedScanId,
             allowedActions = supervisor.allowedActions,
-            scanUsable = scanUsable
+            scanUsable = scanUsable,
+            expectedFood = expectedFood
         )
     }
 
-    private suspend fun executeWithRetries(request: Request): String {
+    private suspend fun executeWithRetries(request: Request, redactResponseBody: Boolean): String {
         var retries = 0
         while (true) {
             val result = httpClient.newCall(request).await().use { response ->
@@ -114,13 +121,14 @@ class GeminiApiClient(
                     return body
                 }
 
-                val details = safeErrorDetails(response.code, body)
+                val safeBody = if (redactResponseBody) "" else body
+                val details = safeErrorDetails(response.code, safeBody)
                 logHttpFailure(response.code, details)
                 if (!isRetryableStatus(response.code) || retries >= MAX_RETRIES) {
                     if (response.code == HTTP_SERVICE_UNAVAILABLE) {
                         throw GeminiApiException(SERVICE_UNAVAILABLE_MESSAGE)
                     }
-                    throw apiError(response.code, body)
+                    throw apiError(response.code, safeBody)
                 }
 
                 val baseDelay = RETRY_DELAYS_MILLIS[retries]
@@ -212,7 +220,7 @@ class GeminiApiClient(
     private fun textValue(value: JsonElement?): String? =
         value?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
 
-    private fun responseSchema(): JsonObject = JsonObject().apply {
+    private fun responseSchema(food: FoodTopic?): JsonObject = JsonObject().apply {
         addProperty("type", "object")
         add("properties", JsonObject().apply {
             add("scan_id", stringProperty())
@@ -252,6 +260,17 @@ class GeminiApiClient(
                 "commitment", "confidence", "blocked_by", "speech", "inner_monologue"
             ).forEach(::add)
         })
+        if (food != null) {
+            val properties = getAsJsonObject("properties")
+            FoodPerformanceContract.derivedFields.forEach { properties.remove(it) }
+            properties.add("outcome", enumProperty(listOf("CONVERSE")))
+            properties.add("decision", enumProperty(listOf("DO_NOTHING")))
+            properties.add("blocked_by", JsonObject().apply { addProperty("type", "null") })
+            properties.add("performance", FoodPerformanceContract.schema(food))
+            add("required", JsonArray().apply { properties.keySet().forEach(::add) })
+            remove("propertyOrdering")
+        }
+
     }
 
     private fun stringProperty() = JsonObject().apply { addProperty("type", "string") }
