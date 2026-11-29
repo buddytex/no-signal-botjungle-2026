@@ -8,15 +8,24 @@
 #ifndef REAR_WALL_THRESHOLD_CM
 #define REAR_WALL_THRESHOLD_CM 35
 #endif
-#define REAR_SENSOR_SAMPLE_INTERVAL_MS 250
-#define REAR_SENSOR_ECHO_TIMEOUT_US 30000
-#define REAR_SENSOR_MAX_AGE_MS 750
+#define REAR_SENSOR_SAMPLE_INTERVAL_MS 75
+#define REAR_SENSOR_RISE_TIMEOUT_US 5000
+#define REAR_SENSOR_ECHO_TIMEOUT_US 45000
+#ifndef REAR_NO_RETURN_MIN_US
+#define REAR_NO_RETURN_MIN_US 35000
+#endif
+#ifndef REAR_NO_RETURN_MAX_US
+#define REAR_NO_RETURN_MAX_US 42000
+#endif
+#define REAR_SENSOR_MAX_AGE_MS 250
 #define REAR_SENSOR_MIN_CM 2
 #define REAR_SENSOR_MAX_CM 400
 
 typedef enum {
     REAR_SENSOR_OK,
     REAR_SENSOR_ECHO_TIMEOUT,
+    REAR_SENSOR_OUT_OF_RANGE,
+    REAR_SENSOR_ECHO_STUCK_HIGH,
     REAR_SENSOR_INVALID_RANGE,
     REAR_SENSOR_NOT_CONFIGURED
 } rear_sensor_error_t;
@@ -26,6 +35,9 @@ typedef struct {
     unsigned count;
     unsigned next;
     int distance_cm;
+    int latest_cm;
+    int64_t last_attempt_ms;
+    int64_t trigger_started_us;
     int64_t last_valid_ms;
     bool valid;
     rear_sensor_error_t error;
@@ -33,7 +45,10 @@ typedef struct {
 
 static inline void rear_sensor_fail(rear_sensor_state_t *state, rear_sensor_error_t error)
 {
+    state->count = 0;
+    state->next = 0;
     state->valid = false;
+    state->latest_cm = -1;
     state->error = error;
 }
 
@@ -57,11 +72,21 @@ static inline int rear_sensor_median(const int *values, unsigned count)
 
 static inline void rear_sensor_record_pulse(rear_sensor_state_t *state, int pulse_us, int64_t now_ms)
 {
+    state->last_attempt_ms = now_ms;
+    if (pulse_us >= REAR_NO_RETURN_MIN_US && pulse_us <= REAR_NO_RETURN_MAX_US) {
+        rear_sensor_fail(state, REAR_SENSOR_OUT_OF_RANGE);
+        return;
+    }
     int distance_cm = (pulse_us + 29) / 58;
     if (pulse_us <= 0 || distance_cm < REAR_SENSOR_MIN_CM || distance_cm > REAR_SENSOR_MAX_CM) {
         rear_sensor_fail(state, REAR_SENSOR_INVALID_RANGE);
         return;
     }
+    if (state->count && now_ms - state->last_valid_ms > REAR_SENSOR_MAX_AGE_MS) {
+        state->count = 0;
+        state->next = 0;
+    }
+    state->latest_cm = distance_cm;
     state->samples[state->next] = distance_cm;
     state->next = (state->next + 1) % 3;
     if (state->count < 3) state->count++;
@@ -83,6 +108,13 @@ static inline bool rear_sensor_fresh(const rear_sensor_state_t *state, int64_t n
         age >= 0 && age <= REAR_SENSOR_MAX_AGE_MS;
 }
 
+static inline bool rear_sensor_operational(const rear_sensor_state_t *state, int64_t now_ms)
+{
+    if (rear_sensor_fresh(state, now_ms)) return true;
+    return state->error == REAR_SENSOR_OUT_OF_RANGE && now_ms >= state->last_attempt_ms &&
+        now_ms - state->last_attempt_ms <= REAR_SENSOR_MAX_AGE_MS;
+}
+
 static inline bool rear_wall_detected(const rear_sensor_state_t *state, int64_t now_ms, int threshold_cm)
 {
     return rear_sensor_fresh(state, now_ms) && state->distance_cm <= threshold_cm;
@@ -93,6 +125,8 @@ static inline const char *rear_sensor_error_name(rear_sensor_error_t error)
     switch (error) {
     case REAR_SENSOR_OK: return "OK";
     case REAR_SENSOR_ECHO_TIMEOUT: return "ECHO_TIMEOUT";
+    case REAR_SENSOR_OUT_OF_RANGE: return "NO_RETURN_PULSE";
+    case REAR_SENSOR_ECHO_STUCK_HIGH: return "ECHO_STUCK_HIGH";
     case REAR_SENSOR_INVALID_RANGE: return "INVALID_RANGE";
     case REAR_SENSOR_NOT_CONFIGURED: return "NOT_CONFIGURED";
     default: return "UNKNOWN";

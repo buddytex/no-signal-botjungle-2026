@@ -159,30 +159,87 @@ Android obtains fresh status before a start and sends heartbeats while the routi
 Connection recovery resumes telemetry with 500 ms to 8 s exponential
 backoff. Android also retries when network links change. If DHCP assigns a
 new address, enter the new host or IP in Diagnostics and select Reconnect
-to reuse the saved token and pinned identity. Each movement needs a new explicit
-operator confirmation with all wheels lifted. The existing safety gate still
-rejects autonomous hardware movement. A neutral PWM acknowledgement is
+to reuse the saved token and pinned identity. Bench movements require explicit operator confirmation with all wheels lifted. The separately armed wall demo requires a commissioned test arena. A neutral PWM acknowledgement is
 controller output evidence. Physical wheel motion and the independent
 motor-power cutoff must be checked at the bench.
 
-### Rear ultrasonic sensing (software support only)
+### Rear ultrasonic sensing
 
-Firmware samples Echo on GPIO32 and Trigger on GPIO33 in a dedicated,
-lower-priority FreeRTOS task. The bounded echo wait is 30 ms, the sample
-interval is 250 ms, the validity age limit is 750 ms, and the reported wall
-threshold defaults to 35 cm. A three-sample median is used; out-of-range and
-timed-out measurements invalidate the current reading. Signed
-`/api/v1/status` includes distance, validity, wall state, sample age, error,
-and threshold.
+A lower-priority FreeRTOS task triggers GPIO33 and reads Echo on GPIO32.
+It waits 75 ms between pings. Echo must rise within 5 ms and fall within
+45 ms of rising. The task publishes the trigger timestamp, latest valid range,
+and a three-reading median. Motion uses the latest valid pulse for the stop
+decision. Faults clear the filter and a sample older than 250 ms is stale.
 
-The installed sensor model, Echo output voltage, mounting location, chassis
-footprint, sensor offset, and braking margin have not been verified. Do not
-connect Echo to GPIO32 until the exact sensor documentation or a direct
-measurement confirms its output voltage. ESP32 GPIO is not 5 V tolerant; a
-5 V Echo output requires a suitable divider or level shifter. Wall approach is
-compiled disabled and there is no app command that can start it. The host
-protocol tests exercise fail-stop decision logic only; they are not evidence
-of physical sensor behavior or stopping distance.
+The module is marked HC-SR04. Verify the installed variant, its supply and
+Echo levels, and the wiring. Use a suitable voltage divider or level shifter
+if Echo is 5 V. A completed pulse in the configured 35–42 ms no-return band
+permits motion within the phase limits and reports no distance. Verify that
+band on the installed module. A missing edge, stuck-high pin, invalid pulse,
+or stale sample stops motion. A missing edge can also indicate broken wiring.
+
+The default standoff is 35 cm from the sensor face. Measure the mounting
+offset, chassis footprint, sensor latency, and braking distance before
+setting `REAR_WALL_THRESHOLD_CM`. The controller slows within 60 cm and
+aborts below 25 cm. A single rear beam covers a narrow sector.
+[HC-SR04 timing guide](https://cdn.sparkfun.com/datasheets/Sensors/Proximity/HCSR04.pdf) ·
+[Espressif GPIO voltage limits](https://docs.espressif.com/projects/esp-faq/en/latest/esp-faq-en-master.pdf)
+
+### Food-triggered wall demo
+
+Android sends one authenticated `WALL_DEMO` after the confirmed conclusion
+utterance finishes. The firmware starts reverse on the next motor-control
+tick. One 350 ms renewable lease covers the full sequence. Android attaches
+the mounted phone's rotation-vector heading and sample age to the same
+authenticated heartbeats. The ESP32 stops on lease expiry, explicit STOP or
+CANCEL, PWM failure, invalid sonar, or stale or implausible heading.
+
+| Phase | Completion condition |
+| --- | --- |
+| Reverse | A fresh return reaches the standoff, or the bounded reverse interval ends with `FIRST_WALL_NOT_FOUND`. |
+| First wall | Neutral PWM is confirmed before rotation. |
+| Rotate 180° | The ESP32 controls the existing mixer from measured phone heading and confirms the settled result within ±3°. A timeout or out-of-tolerance result aborts. |
+| Overthink | PWM stays neutral for 1.8 s while Android displays the overthinking expression. |
+| Opposite search | A fresh ping triggered after sweep PWM began reaches the standoff, or the motor stops at the calibrated braking margin below 125°. |
+| Finish | Neutral PWM and settled heading are checked. A completed sweep without a new return reports `SECOND_WALL_NOT_FOUND`. A measured overshoot reports a fault. |
+
+The turn direction is configurable via `WALL_FIRST_CLOCKWISE`. The second
+turn always uses its opposite. `WALL_SWEEP_BRAKE_MDEG` defaults to 5°.
+Confirm coast and network/sensor latency before commissioning. Both turns
+have a 9 s watchdog in addition to the command lease. The reverse defaults
+to a 3.5 s limit. The device measures rotation using relative heading from
+the mounted phone's horizontal screen axis. No timed rotation fallback is
+enabled. The rear sensor can confirm a new return during the sweep. It
+cannot identify the physical surface or determine side/front clearance.
+
+#### Commission and run
+
+1. Verify the Echo electrical interface and rear beam with the motors
+   disabled. Check known distances, the actual no-return pulse, and
+   unplugged-sensor handling.
+2. With all wheels lifted, verify reverse and both turn directions using the
+   existing bench controls. Verify STOP, lease expiry and 1500 µs neutral
+   on all four outputs. Keep the independent cutoff within reach.
+3. Secure the phone in its mount. Compare heading against known angles
+   with the motor system powered. Verify positive clockwise progress and
+   braking margin with an independent angular reference. Measure the
+   stopping envelope and confirm the arena is clear throughout the sweeps.
+4. After those checks, set `REAR_APPROACH_ELECTRICAL_INTERFACE_VERIFIED` and
+   `WALL_DEMO_CALIBRATED` to `1` in the ignored
+   `main/robot_control_config.h`. Build firmware and use the existing
+   authenticated OTA with the robot idle. Install the matching Android APK.
+5. Verify Diagnostics reports wall sequence version support and
+   `READY`, then select **Arm food-triggered wall demo** and confirm.
+   Enable TTS and **Food listening**. Say a food topic within 60 seconds.
+   The one-shot authorization ends on STOP, disarm, screen exit, or fault.
+
+The signed v1 status retains existing fields and adds the sonar attempt age,
+raw distance, wall sequence phase, latched first and second detection
+distances, rotation direction and target, measured angular progress, stop
+reason and safety state. `wall_direction` and `motor_neutral` describe PWM
+commands. Heading comes from the phone. Physical travel and remaining
+clearance need bench observation.
+[Android rotation matrix coordinates](https://developer.android.com/reference/android/hardware/SensorManager)
 
 ### Deployment and non-moving tests
 
@@ -192,6 +249,8 @@ pio run -t clean
 pio run
 cc -std=c11 -Wall -Wextra -Werror tests/bench_protocol_test.c -o /tmp/overthinker-bench-test
 /tmp/overthinker-bench-test
+cc -std=c11 -Wall -Wextra -Werror tests/wall_demo_test.c -o /tmp/overthinker-wall-test
+/tmp/overthinker-wall-test
 ip route get "$ESP32_IP"
 curl --noproxy '*' --max-time 3 "http://$ESP32_IP/api/status"
 pio run -t upload --upload-port "$ESP32_IP"

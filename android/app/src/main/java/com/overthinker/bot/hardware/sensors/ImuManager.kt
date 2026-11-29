@@ -5,17 +5,23 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.SystemClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.atan2
+import kotlin.math.roundToInt
 
 data class Orientation(
     val pitch: Float = 0f,
     val roll: Float = 0f,
     val yaw: Float = 0f,
     val relativeYaw: Float = 0f,
-    val timestampElapsedRealtimeNanos: Long = 0L
+    val timestampElapsedRealtimeNanos: Long = 0L,
+    val chassisHeadingMilliDegrees: Int? = null
 )
+
+internal data class WallHeading(val milliDegrees: Int, val ageMs: Int)
 
 interface RelativeOrientationProvider {
     val orientation: StateFlow<Orientation>
@@ -55,6 +61,14 @@ class ImuManager(context: Context) : SensorEventListener, RelativeOrientationPro
 
     fun stop() {
         sensorManager.unregisterListener(this)
+        _orientation.value = _orientation.value.copy(chassisHeadingMilliDegrees = null)
+    }
+
+    internal fun wallHeading(): WallHeading? {
+        val sample = _orientation.value
+        val age = SystemClock.elapsedRealtimeNanos() - sample.timestampElapsedRealtimeNanos
+        val heading = sample.chassisHeadingMilliDegrees ?: return null
+        return if (age in 0..150_000_000) WallHeading(heading, (age / 1_000_000).toInt()) else null
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
@@ -77,15 +91,28 @@ class ImuManager(context: Context) : SensorEventListener, RelativeOrientationPro
                 pitch = Math.toDegrees(orientationValues[1].toDouble()).toFloat(),
                 roll = Math.toDegrees(orientationValues[2].toDouble()).toFloat(),
                 relativeYaw = relativeYaw,
-                timestampElapsedRealtimeNanos = event.timestamp
+                timestampElapsedRealtimeNanos = event.timestamp,
+                chassisHeadingMilliDegrees =
+                    if (event.accuracy >= SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM)
+                        projectedChassisHeading(rotationMatrix[0], rotationMatrix[3])
+                    else null
             )
         }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
-        // Not needed for now
+        if (accuracy < SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM) {
+            _orientation.value = _orientation.value.copy(chassisHeadingMilliDegrees = null)
+        }
     }
 
     private fun normalizeDegrees(degrees: Float): Float =
         ((degrees + 180f) % 360f + 360f) % 360f - 180f
+}
+
+// Use the screen's horizontal axis, which remains observable when the face is upright.
+internal fun projectedChassisHeading(east: Float, north: Float): Int? {
+    if (!east.isFinite() || !north.isFinite() || east * east + north * north < .75f) return null
+    val angle = Math.toDegrees(atan2(east.toDouble(), north.toDouble()))
+    return (angle * 1000).roundToInt().mod(360_000)
 }

@@ -1,7 +1,7 @@
 package com.overthinker.bot
 
 import com.overthinker.bot.ui.FaceExpression
-import com.overthinker.bot.ui.faceMouthOpening
+import com.overthinker.bot.ui.faceMouthPose
 import com.overthinker.bot.ui.shiverMouthPoint
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -36,7 +36,7 @@ class FaceExpressionTest {
         val poses = FaceExpression.entries.map {
             listOf(it.left, it.right, it.gazeX, it.gazeY, it.tilt, it.pupil)
         }
-        assertEquals(46, poses.distinct().size)
+        assertEquals(FaceExpression.entries.size, poses.distinct().size)
     }
 
     @Test
@@ -61,15 +61,16 @@ class FaceExpressionTest {
     }
 
     @Test
-    fun mouthShapeIsSelectedOnlyByExpressionAndNotTtsState() {
-        val emotionalExpression = FaceExpression.PANIC
-        val shiveringExpression = FaceExpression.SHIVERING
-        val ttsSpeakingStates = listOf(false, true, false, true)
-
-        assertEquals(1.3f, faceMouthOpening(emotionalExpression), 0f)
-        assertEquals(1.3f, faceMouthOpening(emotionalExpression), 0f)
-        assertTrue(ttsSpeakingStates.all { faceMouthOpening(shiveringExpression) == .8f })
-        assertEquals(FaceExpression.SHIVERING, shiveringExpression)
+    fun emotionalMouthsHaveDistinctContours() {
+        val poses = listOf(
+            FaceExpression.IDLE, FaceExpression.HAPPY, FaceExpression.LISTENING,
+            FaceExpression.THINKING, FaceExpression.CONFUSED, FaceExpression.ANXIOUS,
+            FaceExpression.SCARED, FaceExpression.PANIC, FaceExpression.SPEAKING,
+            FaceExpression.SAD, FaceExpression.SURPRISED, FaceExpression.RECOVERING
+        ).map(::faceMouthPose)
+        assertEquals(poses.size, poses.distinct().size)
+        assertTrue(faceMouthPose(FaceExpression.HAPPY).bend > 0f)
+        assertTrue(faceMouthPose(FaceExpression.THINKING).bend < 0f)
+        assertTrue(faceMouthPose(FaceExpression.PANIC).tremor > faceMouthPose(FaceExpression.ANXIOUS).tremor)
     }
-
 }

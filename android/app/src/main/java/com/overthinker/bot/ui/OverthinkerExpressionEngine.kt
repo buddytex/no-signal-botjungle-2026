@@ -59,6 +59,7 @@ internal enum class FaceExpression(
     OBSTACLE_SURPRISE(1.17f, .97f, .70f, -.13f, -11f, .61f),
     RECOVERING(.54f, .67f, .07f, .23f, 10f, .87f),
     SHIVERING(1.31f, 1.17f, .02f, -.09f, 4f, .31f),
+    SAD(.48f, .51f, -.06f, .82f, -6f, .92f),
     SPEAKING(.88f, .79f, .10f, -.06f, 2f, 1.06f);
 
     companion object {
@@ -127,6 +128,17 @@ internal enum class OperationStage(
 }
 
 internal object OverthinkerExpressionEngine {
+    fun wallFace(phase: String?): FaceExpression? = when (phase) {
+        "REVERSE_TO_FIRST_WALL" -> FaceExpression.SUSPICIOUS
+        "FIRST_WALL_DETECTED", "SECOND_WALL_DETECTED" -> FaceExpression.SURPRISED
+        "ROTATING_180", "SETTLING_180" -> FaceExpression.ANXIOUS
+        "OVERTHINK_AT_FIRST_WALL" -> FaceExpression.OVERTHINKING
+        "ROTATE_OPPOSITE_125_SEARCHING", "SETTLING_125" -> FaceExpression.CURIOUS
+        "FIRST_WALL_NOT_FOUND", "SECOND_WALL_NOT_FOUND" -> FaceExpression.CONFUSED
+        "COMPLETED" -> FaceExpression.RECOVERING
+        else -> null
+    }
+
     fun priorityFace(
         safetyAlert: Boolean,
         phase: BenchPhase,

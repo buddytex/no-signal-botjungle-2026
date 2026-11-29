@@ -29,7 +29,7 @@ internal fun RobotBenchPanel(state: BenchUiState, onConnect: (String, String) ->
     var token by remember { mutableStateOf("") }
     var replaceToken by remember { mutableStateOf(false) }
     val needsToken = !state.autoConnect || replaceToken
-    val busy = state.phase in setOf(BenchPhase.STARTING, BenchPhase.SHIVERING, BenchPhase.STOPPING)
+    val busy = state.running || state.phase == BenchPhase.STOPPING
     Column {
         SectionLabel("ESP32 BENCH CONTROLLER", when {
             state.authenticationFailed -> "AUTHENTICATION FAILED"
@@ -71,6 +71,25 @@ internal fun RobotBenchPanel(state: BenchUiState, onConnect: (String, String) ->
             }
             Text("${telemetry.activeCommand} · ${telemetry.pattern} · ${telemetry.completedCycles} cycles")
             Text("${if (telemetry.motorNeutral) "PWM neutral" else "PWM active"} · Lease ${telemetry.leaseRemainingMs} ms · Watchdog stops ${telemetry.watchdogStops}")
+            val rearReading = if (telemetry.rearSensorValid) "${telemetry.rearLatestCm.takeIf { it > 0 } ?: telemetry.rearDistanceCm} cm"
+                else telemetry.rearSensorError.replace('_', ' ')
+            Text("Rear sonar · $rearReading · ${telemetry.rearClearance ?: "UNKNOWN"}")
+            if (telemetry.wallSequenceVersion == 1) {
+                Text("Sample age ${telemetry.rearSampleAgeMs} ms · " +
+                    (if (telemetry.rearSensorValid) "valid distance" else "distance unavailable"))
+                Text("Wall readiness · ${telemetry.wallReadyReason ?: "UNKNOWN"}")
+            }
+            telemetry.autoPhase?.takeUnless { it == "IDLE" }?.let {
+                Text("Wall demo · ${it.replace('_', ' ')} · PWM direction ${telemetry.wallDirection ?: "NONE"}")
+                val first = if (telemetry.firstWallFound) "${telemetry.firstWallCm} cm" else "pending / absent"
+                val second = if (telemetry.secondWallFound) "${telemetry.secondWallCm} cm" else "pending / absent"
+                Text("First wall $first · Second wall $second")
+                if (telemetry.rotationTargetDegrees > 0) {
+                    Text("Turn ${telemetry.rotationDirection} · Target ${telemetry.rotationTargetDegrees}° · " +
+                        "Phone IMU ${telemetry.rotationProgressMilliDegrees / 1000f}° · ${telemetry.rotationStatus}")
+                }
+                Text("Stop reason ${telemetry.wallStopReason} · Safety ${telemetry.wallSafety}")
+            }
             Text("Request ${telemetry.lastRequestId.ifEmpty { "—" }} · ${telemetry.result}")
         }
         state.acknowledgementMs?.let { Text("Command acknowledgement ${it} ms") }
@@ -91,14 +110,20 @@ internal fun ConfirmBenchDemo(
     var pulse by remember { mutableStateOf("140") }
     var neutral by remember { mutableStateOf("40") }
     val shiver = action == BenchAction.PANIC_SHIVER
+    val wall = action == BenchAction.WALL_DEMO
     val parameters = BenchParameters(pattern, intensity, pulse.toIntOrNull() ?: 0, neutral.toIntOrNull() ?: 0)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (shiver) "Authorize panic demo" else "Authorize ${action.name.lowercase().replace('_', ' ')}") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("Lift all four wheels and keep the independent motor-power cutoff within reach.")
-                if (!ready) Text("Connect to a ready ESP32 in Diagnostics.")
+                if (wall) {
+                    Text("Arm one food-triggered wall demo. Confirm lifted-wheel checks, the mounted phone's heading, clear swept space, and access to the motor-power cutoff. Motion starts when the conclusion finishes speaking.")
+                    if (!ready) Text("Requires commissioned wall-sequence firmware and operational rear ranging.")
+                } else {
+                    Text("Lift all four wheels and keep the independent motor-power cutoff within reach.")
+                    if (!ready) Text("Connect to a ready ESP32 in Diagnostics.")
+                }
                 if (shiver) {
                     Row {
                         ShiverPattern.entries.forEach {
@@ -120,7 +145,7 @@ internal fun ConfirmBenchDemo(
             TextButton(
                 enabled = ready && parameters.valid(shiver),
                 onClick = { onStart(parameters) }
-            ) { Text("Wheels lifted · START") }
+            ) { Text(if (wall) "Clear arena · ARM" else "Wheels lifted · START") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )

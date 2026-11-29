@@ -11,7 +11,7 @@ import kotlinx.coroutines.launch
 import kotlin.random.Random
 
 internal enum class PerformancePhase {
-    IDLE, LISTENING, THINKING, RESPONSE, REACTION, WALL_APPROACH, WALL_INSPECTION, RECOVERY, FAILED
+    IDLE, LISTENING, THINKING, RESPONSE, CONCLUSION, REACTION, WALL_APPROACH, WALL_INSPECTION, RECOVERY, FAILED
 }
 
 internal data class PerformanceState(
@@ -24,7 +24,9 @@ internal data class PerformanceState(
     val reaction: FoodReaction? = null,
     val simulatedWall: Boolean = false,
     val approvedBehavior: String = "NONE",
-    val behaviorStatus: String = "IDLE"
+    val behaviorStatus: String = "IDLE",
+    val completed: Boolean = false,
+    val wallDemoRequested: Boolean = false
 ) {
     val active get() = phase != PerformancePhase.IDLE
 }
@@ -96,7 +98,8 @@ internal class BehaviourDirector(
         isStop: (String) -> Boolean,
         blocked: Boolean,
         onStop: () -> Unit,
-        onAccepted: (Long, FoodTopic) -> Unit
+        onAccepted: (Long, FoodTopic) -> Unit,
+        wallDemoRequested: Boolean = false
     ) {
         if (isStop(message)) {
             cancel()
@@ -110,10 +113,10 @@ internal class BehaviourDirector(
         if (lastInput != null && now - lastAcceptedAt < if (lastInput == normalized) 8_000 else 1_500) return
         lastInput = normalized
         lastAcceptedAt = now
-        begin(topic)?.let { onAccepted(it, topic) }
+        begin(topic, wallDemoRequested)?.let { onAccepted(it, topic) }
     }
 
-    fun begin(topic: FoodTopic): Long? {
+    fun begin(topic: FoodTopic, wallDemoRequested: Boolean = false): Long? {
         if (state.value.active) return null
         val id = ++sequence
         responseReceived = false
@@ -123,7 +126,8 @@ internal class BehaviourDirector(
             phase = PerformancePhase.LISTENING,
             emotion = FoodExpression.CURIOUS,
             expression = FaceExpression.LISTENING,
-            behaviorStatus = "Stationary performance"
+            behaviorStatus = "Stationary performance",
+            wallDemoRequested = wallDemoRequested
         )
         introduction = scope.launch {
             wait(350)
@@ -167,6 +171,14 @@ internal class BehaviourDirector(
                 if (!play(id, ReactionBeat(FaceExpression.valueOf(beat.expression.name), beat.text))) return@launch
             }
 
+            if (state.value.wallDemoRequested) {
+                phase(PerformancePhase.CONCLUSION)
+                val concluded = play(id, ReactionBeat(FaceExpression.SUSPICIOUS, performance.conclusion),
+                    pause = 0, requireSpeech = true)
+                if (isCurrent(id)) idle(completed = concluded)
+                return@launch
+            }
+
             val reaction = selector.select(performance.reaction, setOf(PerformanceCapability.STATIONARY))
                 ?: return@launch recover(id)
             _state.value = state.value.copy(
@@ -195,7 +207,7 @@ internal class BehaviourDirector(
             for (beat in wall + ReactionBeat(FaceExpression.OVERTHINKING, performance.closing)) {
                 if (!play(id, beat)) return@launch
             }
-            recover(id)
+            recover(id, completed = true)
         }
     }
 
@@ -236,7 +248,9 @@ internal class BehaviourDirector(
         _state.value = state.value.copy(phase = next)
     }
 
-    private suspend fun play(id: Long, beat: ReactionBeat, pause: Long = 180L): Boolean {
+    private suspend fun play(
+        id: Long, beat: ReactionBeat, pause: Long = 180L, requireSpeech: Boolean = false
+    ): Boolean {
         if (!isCurrent(id)) return false
         setExpression(id, beat.expression)
         _state.value = state.value.copy(speechBeat = beat.text)
@@ -257,6 +271,7 @@ internal class BehaviourDirector(
             false
         }
         if (!isCurrent(id)) return false
+        if (requireSpeech && !spoken) return false
         if (!spoken) {
             if (player != null) {
                 _state.value = state.value.copy(behaviorStatus = "TTS unavailable · silent stationary fallback")
@@ -265,19 +280,19 @@ internal class BehaviourDirector(
         } else {
             _state.value = state.value.copy(behaviorStatus = "TTS complete · stationary")
         }
-        wait(pause)
+        if (pause > 0) wait(pause)
         return isCurrent(id)
     }
 
-    private suspend fun recover(id: Long) {
+    private suspend fun recover(id: Long, completed: Boolean = false) {
         phase(PerformancePhase.RECOVERY)
         setExpression(id, FaceExpression.RECOVERING)
         _state.value = state.value.copy(behaviorStatus = "Recovering · stationary")
         wait(700)
-        if (isCurrent(id)) idle()
+        if (isCurrent(id)) idle(completed)
     }
 
-    private fun idle() {
+    private fun idle(completed: Boolean = false) {
         _state.value = state.value.copy(
             phase = PerformancePhase.IDLE,
             emotion = null,
@@ -285,7 +300,8 @@ internal class BehaviourDirector(
             speechBeat = null,
             simulatedWall = false,
             approvedBehavior = "NONE",
-            behaviorStatus = "IDLE"
+            behaviorStatus = "IDLE",
+            completed = completed
         )
     }
 }

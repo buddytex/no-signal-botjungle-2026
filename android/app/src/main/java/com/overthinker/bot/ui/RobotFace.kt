@@ -69,8 +69,18 @@ internal fun RobotFace(
     val quick = expression in setOf(FaceExpression.SHOCKED, FaceExpression.SURPRISED,
         FaceExpression.PANIC, FaceExpression.SHIVERING, FaceExpression.ALERT, FaceExpression.OBSTACLE_SURPRISE)
     val lidTiming = if (quick) 100 else 340
-    val retroMouth by animateFloatAsState(
-        faceMouthOpening(expression), tween(lidTiming), label = "retro mouth opening"
+    val mouth = faceMouthPose(expression)
+    val mouthWidth by animateFloatAsState(mouth.width, tween(lidTiming), label = "mouth width")
+    val mouthBend by animateFloatAsState(mouth.bend, tween(lidTiming), label = "mouth bend")
+    val mouthOpening by animateFloatAsState(mouth.opening, tween(lidTiming), label = "mouth opening")
+    val mouthTilt by animateFloatAsState(mouth.tilt, tween(lidTiming), label = "mouth tilt")
+    val mouthTremor by animateFloatAsState(mouth.tremor, tween(lidTiming), label = "mouth tremor")
+    val shiverMouthAlpha by animateFloatAsState(
+        if (shivering) 1f else 0f, tween(lidTiming), label = "shivering mouth transition"
+    )
+    val speakingVariation by animateFloatAsState(
+        if (expression == FaceExpression.SPEAKING) .048f else 0f,
+        tween(lidTiming), label = "speech aperture variation"
     )
     val eyeMark by animateFloatAsState(
         when (expression) {
@@ -293,22 +303,49 @@ internal fun RobotFace(
 
         if (showRetroMouth) {
             val mouthUnit = unit * retroMouthScale.coerceIn(.60f, 1.35f)
-            val opening = retroMouth
             val mouthCenter = center + Offset(retroGazeX * .4f, unit * .23f)
-            if (shivering) {
-                drawShiveringMouth(mouthCenter, mouthUnit, time)
-            } else {
-                drawRetroMouth(mouthCenter, mouthUnit, opening, expression)
+            val shiverAlpha = shiverMouthAlpha
+            if (shiverAlpha > 0f) drawShiveringMouth(mouthCenter, mouthUnit, time, shiverAlpha)
+            if (shiverAlpha < 1f) {
+                val breathingOpening = mouthOpening + speakingVariation * shiverWave(time, 4)
+                drawRetroMouth(mouthCenter, mouthUnit,
+                    MouthPose(mouthWidth, mouthBend, breathingOpening, mouthTilt, mouthTremor), time,
+                    alpha = 1f - shiverAlpha)
             }
         }
     }
 }
 
-internal fun faceMouthOpening(expression: FaceExpression): Float = when (expression) {
-    FaceExpression.SHOCKED, FaceExpression.MIND_BLOWN, FaceExpression.PANIC -> 1.3f
-    FaceExpression.SCHEMING, FaceExpression.MISCHIEVOUS, FaceExpression.CONFIDENT -> .05f
-    FaceExpression.ANXIOUS, FaceExpression.SUSPICIOUS, FaceExpression.SLEEPING -> .16f
-    else -> .8f
+internal data class MouthPose(
+    val width: Float,
+    val bend: Float = 0f,
+    val opening: Float = 0f,
+    val tilt: Float = 0f,
+    val tremor: Float = 0f
+)
+
+internal fun faceMouthPose(expression: FaceExpression): MouthPose = when (expression) {
+    FaceExpression.HAPPY, FaceExpression.AMUSED, FaceExpression.MISSION_SUCCESS ->
+        MouthPose(.34f, bend = .072f, opening = .047f)
+    FaceExpression.EXCITED, FaceExpression.PROUD -> MouthPose(.31f, bend = .060f, opening = .076f)
+    FaceExpression.LISTENING -> MouthPose(.16f, opening = .025f)
+    FaceExpression.THINKING, FaceExpression.DEEP_THINKING, FaceExpression.OVERTHINKING ->
+        MouthPose(.125f, bend = -.013f, tilt = .021f, tremor = .004f)
+    FaceExpression.CONFUSED -> MouthPose(.23f, tilt = -.028f, tremor = .019f)
+    FaceExpression.ANXIOUS, FaceExpression.PARANOID ->
+        MouthPose(.24f, bend = -.046f, opening = .013f, tremor = .013f)
+    FaceExpression.SAD, FaceExpression.REGRETTING, FaceExpression.MISSION_FAILURE ->
+        MouthPose(.23f, bend = -.060f)
+    FaceExpression.SCARED, FaceExpression.TERRIFIED ->
+        MouthPose(.19f, bend = -.032f, opening = .09f, tremor = .012f)
+    FaceExpression.PANIC -> MouthPose(.24f, bend = -.030f, opening = .069f, tremor = .021f)
+    FaceExpression.SURPRISED, FaceExpression.SHOCKED, FaceExpression.MIND_BLOWN ->
+        MouthPose(.12f, opening = .114f)
+    FaceExpression.SCHEMING, FaceExpression.MISCHIEVOUS, FaceExpression.CONFIDENT ->
+        MouthPose(.21f, bend = .029f, tilt = -.022f)
+    FaceExpression.SPEAKING -> MouthPose(.19f, opening = .065f)
+    FaceExpression.RECOVERING -> MouthPose(.16f, bend = -.010f)
+    else -> MouthPose(.16f)
 }
 
 private fun DrawScope.drawEye(
@@ -410,73 +447,44 @@ internal fun shiverMouthPoint(index: Int, seconds: Float): Offset {
     return Offset(shiverMouthX[index] + quiverX, shiverMouthY[index] + quiverY)
 }
 
-private fun DrawScope.drawShiveringMouth(center: Offset, unit: Float, seconds: Float) {
+private fun DrawScope.drawShiveringMouth(center: Offset, unit: Float, seconds: Float, alpha: Float) {
     val path = Path()
     for (index in shiverMouthX.indices) {
         val point = center + shiverMouthPoint(index, seconds) * unit
         if (index == 0) path.moveTo(point.x, point.y) else path.lineTo(point.x, point.y)
     }
-    drawPath(path, RetroInk, style = Stroke(unit * .008f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    drawPath(path, RetroInk, alpha = alpha,
+        style = Stroke(unit * .008f, cap = StrokeCap.Round, join = StrokeJoin.Round))
 }
 
-private fun DrawScope.drawRetroMouth(
-    center: Offset, unit: Float, opening: Float, expression: FaceExpression
-) {
-    val width = unit * if (opening > 1f) .22f else .34f
-    val stroke = unit * .010f
-    val left = center.x - width / 2
-    val right = center.x + width / 2
-    val y = center.y
-    if (expression == FaceExpression.SERIOUS_AGENT) {
-        drawLine(RetroInk, Offset(left + width * .19f, y), Offset(right - width * .19f, y),
-            stroke * 1.25f, StrokeCap.Round)
-        return
+private fun DrawScope.drawRetroMouth(center: Offset, unit: Float, pose: MouthPose, time: Float, alpha: Float) {
+    // Draw both edges from the same contour so even a closed mouth can morph into a gasp.
+    val points = 12
+    val path = Path()
+    fun point(step: Int, edge: Float): Offset {
+        val position = step * 2f / points - 1f
+        val arch = (1f - position * position).coerceAtLeast(0f)
+        val wave = sin(position * 10f + shiverWave(time, 6) * .9f)
+        val aperture = kotlin.math.sqrt(arch) * pose.opening / 2f
+        val y = arch * pose.bend + position * pose.tilt + wave * pose.tremor + aperture * edge
+        return center + Offset(position * pose.width / 2f, y) * unit
     }
-    if (opening < .22f) {
-        if (expression == FaceExpression.ANXIOUS) {
-            val worried = Path().apply {
-                moveTo(left, y)
-                quadraticTo(left + width * .24f, y - unit * .038f, center.x, y)
-                quadraticTo(right - width * .25f, y + unit * .036f, right, y - unit * .008f)
-            }
-            drawPath(worried, RetroInk, style = Stroke(stroke, cap = StrokeCap.Round))
-            return
+    val first = point(0, -1f)
+    path.moveTo(first.x, first.y)
+    for (step in 1..points) {
+        val vertex = point(step, -1f)
+        path.lineTo(vertex.x, vertex.y)
+    }
+    if (pose.opening > .001f) {
+        for (step in points - 1 downTo 0) {
+            val vertex = point(step, 1f)
+            path.lineTo(vertex.x, vertex.y)
         }
-        val smirk = expression == FaceExpression.SCHEMING || expression == FaceExpression.MISCHIEVOUS
-        val curve = Path().apply {
-            moveTo(left, y)
-            quadraticTo(center.x, y + unit * .06f, right, y - if (smirk) unit * .034f else 0f)
-        }
-        drawPath(curve, RetroInk, style = Stroke(stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round))
-        return
+        path.close()
+        drawPath(path, Color(0xFF255F50), alpha = alpha)
     }
-
-    val depth = unit * .17f * opening
-    if (expression == FaceExpression.SHOCKED || expression == FaceExpression.SURPRISED) {
-        val gasp = Size(unit * .115f, depth * .82f)
-        val topLeft = center - Offset(gasp.width / 2, gasp.height * .1f)
-        drawOval(Color(0xFF255F50), topLeft, gasp)
-        drawOval(RetroInk, topLeft, gasp, style = Stroke(stroke))
-        return
-    }
-    val mouth = Path().apply {
-        moveTo(left, y)
-        quadraticTo(center.x + width * .12f, y + depth * .12f, right, y - depth * .10f)
-        cubicTo(right + width * .02f, y + depth * .64f, center.x + width * .17f, y + depth,
-            center.x + width * .04f, y + depth)
-        cubicTo(center.x - width * .18f, y + depth, left - width * .01f, y + depth * .47f, left, y)
-        close()
-    }
-    drawPath(mouth, Color(0xFF255F50))
-    clipPath(mouth) {
-        if (opening < 1.08f) {
-            drawRoundRect(Color(0xFFF9FFF5), Offset(left + width * .12f, y - depth * .06f),
-                Size(width * .76f, depth * .34f), CornerRadius(depth * .13f))
-        }
-        drawOval(Color(0xFF6CBD9F), Offset(center.x - width * .20f, y + depth * .69f),
-            Size(width * .47f, depth * .38f))
-    }
-    drawPath(mouth, RetroInk, style = Stroke(stroke))
+    drawPath(path, RetroInk, alpha = alpha,
+        style = Stroke(unit * .010f, cap = StrokeCap.Round, join = StrokeJoin.Round))
 }
 private fun DrawScope.drawOperationGlasses(
     leftEye: Offset,

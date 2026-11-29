@@ -13,10 +13,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import com.overthinker.bot.hardware.sensors.WallHeading
 import java.io.IOException
 import java.util.UUID
 
-enum class BenchPhase { IDLE, STARTING, SHIVERING, RECOVERING, STOPPING, ERROR }
+enum class BenchPhase { IDLE, STARTING, SHIVERING, WALL_RUNNING, RECOVERING, STOPPING, ERROR }
 
 data class BenchUiState(
     val address: String = "",
@@ -31,7 +32,10 @@ data class BenchUiState(
     val authenticationFailed: Boolean = false,
     val lastConnectionMillis: Long? = null,
     val panicDemo: Boolean = false
-)
+) {
+    val running get() = phase == BenchPhase.STARTING || phase == BenchPhase.SHIVERING ||
+        phase == BenchPhase.WALL_RUNNING
+}
 
 internal class PanicDemoController(
     private val scope: CoroutineScope,
@@ -39,7 +43,8 @@ internal class PanicDemoController(
     initialAddress: String,
     private val rememberAddress: (String) -> Unit,
     private val recordStop: (Boolean, String) -> Unit,
-    private val pairingStore: BenchPairingStore? = null
+    private val pairingStore: BenchPairingStore? = null,
+    private val readWallHeading: () -> WallHeading? = { null }
 ) {
     private val _state = MutableStateFlow(BenchUiState(address = initialAddress))
     val state = _state.asStateFlow()
@@ -51,7 +56,7 @@ internal class PanicDemoController(
     private var poll: Job? = null
     private var movement: Job? = null
     private var stop: Job? = null
-    private val moving get() = _state.value.phase in setOf(BenchPhase.STARTING, BenchPhase.SHIVERING)
+    private val moving get() = _state.value.running
 
     fun connect(address: String, token: String) {
         if (moving || stop?.isActive == true) return
@@ -185,6 +190,13 @@ internal class PanicDemoController(
             moving || stop?.isActive == true || !parameters.valid(action == BenchAction.PANIC_SHIVER) ||
             action in setOf(BenchAction.HEARTBEAT, BenchAction.STOP, BenchAction.CANCEL)
         ) return false
+        val wall = action == BenchAction.WALL_DEMO
+        if (wall && (!current.telemetry.wallDemoReady || readWallHeading() == null)) {
+            val detail = if (readWallHeading() == null) "Fresh mounted-phone heading required."
+                else current.telemetry.wallReadyReason ?: "Update ESP32 wall-sequence firmware."
+            _state.value = current.copy(message = detail)
+            return false
+        }
 
         movement?.cancel()
         poll?.cancel()
@@ -196,31 +208,39 @@ internal class PanicDemoController(
             try {
                 val status = transport.status(device)
                 if (status.deviceId != device.deviceId) throw BenchAuthenticationException()
-                if (!status.ready) {
+                if (!status.ready || (wall && !status.wallDemoReady)) {
                     _state.value = _state.value.copy(phase = BenchPhase.ERROR, panicDemo = false,
-                        message = "ESP32 is not ready.")
+                        telemetry = status, message = "ESP32 is not ready · ${status.wallReadyReason ?: status.reason}")
                     return@launch
                 }
-                val command = BenchRequest.start(id, action, status, parameters)
+                val heading = if (wall) readWallHeading() else null
+                if (wall && heading == null) {
+                    _state.value = _state.value.copy(phase = BenchPhase.ERROR,
+                        message = "Mounted-phone heading unavailable.")
+                    return@launch
+                }
+                val command = BenchRequest.start(id, action, status, parameters).withHeading(heading)
                 val requestTime = System.nanoTime()
                 mayHaveStarted = true
                 var reply = transport.command(device, command)
                 if (!reply.accepted) {
                     mayHaveStarted = false
                     _state.value = _state.value.copy(phase = BenchPhase.ERROR, panicDemo = false,
-                        message = "ESP32 rejected the demo.")
+                        telemetry = reply, message = "ESP32 rejected the demo · ${reply.reason}")
                     return@launch
                 }
                 if (reply.lastRequestId != id || reply.boot != status.boot || reply.deviceId != device.deviceId) throw IOException("Wrong command state")
-                _state.value = _state.value.copy(phase = BenchPhase.SHIVERING, message = "Bench demo accepted",
+                val phase = if (action == BenchAction.WALL_DEMO) BenchPhase.WALL_RUNNING else BenchPhase.SHIVERING
+                _state.value = _state.value.copy(phase = phase, message = "Bench demo accepted",
                     telemetry = reply, acknowledgementMs = (System.nanoTime() - requestTime) / 1_000_000)
                 val renewalInterval = if (action == BenchAction.PANIC_SHIVER) 150L else 100L
                 var heartbeat = 0L
                 while (reply.active) {
                     val renewStart = System.nanoTime()
-                    reply = transport.command(device, BenchRequest(
+                    val renewal = BenchRequest(
                         id, BenchAction.HEARTBEAT, status.boot, status.sequence, heartbeat = ++heartbeat
-                    ))
+                    ).withHeading(if (wall) readWallHeading() else null)
+                    reply = transport.command(device, renewal)
                     if (reply.lastRequestId != id || reply.boot != status.boot || reply.deviceId != device.deviceId ||
                         (!reply.accepted && reply.active)) throw IOException("ESP32 lost command state")
                     if (heartbeat % 2L == 0L || !reply.active) {
@@ -231,8 +251,17 @@ internal class PanicDemoController(
                         delay((renewalInterval - elapsed).coerceAtLeast(0))
                     }
                 }
-                if (action == BenchAction.PANIC_SHIVER || !reply.motorNeutral || reply.result != "COMPLETED") throw IOException("Demo was interrupted")
-                _state.value = _state.value.copy(phase = BenchPhase.RECOVERING, message = "Demo complete · PWM neutral",
+                if (wall && reply.motorNeutral && (reply.result.startsWith("WALL_") ||
+                    reply.result == "WATCHDOG")) {
+                    _state.value = _state.value.copy(phase = BenchPhase.ERROR,
+                        message = "${reply.result.replace('_', ' ')} · PWM neutral", telemetry = reply)
+                    return@launch
+                }
+                val completed = reply.result == "COMPLETED" || wall &&
+                    reply.result in setOf("FIRST_WALL_NOT_FOUND", "SECOND_WALL_NOT_FOUND")
+                if (action == BenchAction.PANIC_SHIVER || !reply.motorNeutral || !completed) throw IOException("Demo was interrupted")
+                _state.value = _state.value.copy(phase = BenchPhase.RECOVERING,
+                    message = "${reply.result.replace('_', ' ')} · PWM neutral",
                     telemetry = reply)
                 delay(900)
                 _state.value = _state.value.copy(phase = BenchPhase.IDLE)

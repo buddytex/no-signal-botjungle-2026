@@ -90,7 +90,8 @@ class OverthinkerActivity : ComponentActivity() {
                     benchPreferences.edit().putString("address", address).apply()
                 }
             },
-            overthinkerViewModel::recordBenchStop, KeystoreBenchPairingStore(applicationContext)
+            overthinkerViewModel::recordBenchStop, KeystoreBenchPairingStore(applicationContext),
+            readWallHeading = imuManager::wallHeading
         )
         panicDemo.restore()
         connectivity.registerDefaultNetworkCallback(benchNetworkCallback)
@@ -179,12 +180,13 @@ class OverthinkerActivity : ComponentActivity() {
                             panicDemo.start(action, parameters, operatorConfirmed = true)
                     },
                     onCancelBench = panicDemo::cancelIfMoving,
-                    onSubmit = { message ->
+                    onSubmit = { message, wallDemoRequested ->
                         val accepted = viewModel.submit(message, dispatchHardwareStop = {
                             val requested = panicDemo.requestStop()
                             speechManager.stop()
                             requested
-                        }, benchBlocked = panicDemo.state.value.blocksConversation)
+                        }, benchBlocked = panicDemo.state.value.blocksConversation,
+                            wallDemoRequested = wallDemoRequested)
                         if (accepted) speechManager.cancelTheatrical()
                         accepted
                     },

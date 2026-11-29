@@ -16,6 +16,8 @@ import com.overthinker.bot.hardware.esp32.BenchTelemetry
 import com.overthinker.bot.hardware.esp32.BenchTransport
 import com.overthinker.bot.hardware.esp32.Esp32HttpClient
 import com.overthinker.bot.hardware.esp32.PanicDemoController
+import com.overthinker.bot.hardware.sensors.WallHeading
+import com.overthinker.bot.hardware.sensors.projectedChassisHeading
 import com.overthinker.bot.speech.SpeechSettingsState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -129,6 +131,54 @@ class BenchIntegrationTest {
         } finally {
             owner.cancel()
         }
+    }
+
+    @Test
+    fun wallSequenceUsesOneStartAndRenewalsWithFreshHeading() = runBlocking {
+        val owner = Job()
+        val commands = mutableListOf<BenchRequest>()
+        val ready = status.copy(wallSequenceVersion = 1, wallApproachEnabled = true,
+            rearRangeOperational = true, wallReadyReason = "READY", rearSensorValid = false)
+        val transport = object : BenchTransport {
+            override suspend fun status(target: BenchTarget) = ready
+            override suspend fun command(target: BenchTarget, command: BenchRequest): BenchTelemetry {
+                commands += command
+                val started = command.action == BenchAction.WALL_DEMO
+                return ready.copy(
+                    requestId = command.requestId, lastRequestId = command.requestId,
+                    active = started, autoPhase = if (started) "REVERSE_TO_FIRST_WALL" else "FIRST_WALL_NOT_FOUND",
+                    motorNeutral = !started, result = if (started) "ACTIVE" else "FIRST_WALL_NOT_FOUND"
+                )
+            }
+        }
+        var heading: WallHeading? = null
+        val controller = PanicDemoController(CoroutineScope(coroutineContext + owner), transport,
+            "", {}, { _, _ -> }, readWallHeading = { heading })
+        try {
+            controller.setForeground(true)
+            controller.connect("192.168.1.2", token)
+            withTimeout(2000) { controller.state.first { it.connected } }
+            assertFalse(controller.start(BenchAction.WALL_DEMO, BenchParameters(), true))
+            assertTrue(commands.isEmpty())
+            heading = WallHeading(350_000, 27)
+            assertTrue(controller.start(BenchAction.WALL_DEMO, BenchParameters(), true))
+            withTimeout(2000) { controller.state.first { it.phase == BenchPhase.RECOVERING } }
+            assertEquals(listOf(BenchAction.WALL_DEMO, BenchAction.HEARTBEAT), commands.map { it.action })
+            assertTrue(commands.all { it.yawMilliDegrees == 350_000 && it.yawAgeMs == 27 })
+            assertEquals(350, commands.first().leaseMs)
+            assertTrue(controller.state.value.telemetry?.motorNeutral == true)
+            assertFalse(controller.state.value.telemetry?.firstWallFound ?: true)
+        } finally {
+            owner.cancel()
+        }
+    }
+
+    @Test
+    fun mountedPhoneHeadingUsesHorizontalProjectionAndWrapsClockwise() {
+        assertEquals(0, projectedChassisHeading(0f, 1f))
+        assertEquals(90_000, projectedChassisHeading(1f, 0f))
+        assertEquals(270_000, projectedChassisHeading(-1f, 0f))
+        assertNull(projectedChassisHeading(.05f, .1f))
     }
 
     @Test

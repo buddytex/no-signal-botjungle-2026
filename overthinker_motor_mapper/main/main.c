@@ -31,7 +31,7 @@
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "esp_rom_sys.h"
-#include "rear_ultrasonic.h"
+#include "wall_demo.h"
 
 /* -------------------------------------------------------------------------- */
 /* USER CONFIGURATION                                                         */
@@ -68,7 +68,21 @@
 #define CONTROL_TASK_PERIOD_MS      10
 
 /* Hardware and chassis checks are deliberately not assumed by this firmware. */
+#ifndef REAR_APPROACH_ELECTRICAL_INTERFACE_VERIFIED
 #define REAR_APPROACH_ELECTRICAL_INTERFACE_VERIFIED 0
+#endif
+#ifndef WALL_DEMO_CALIBRATED
+#define WALL_DEMO_CALIBRATED 0
+#endif
+#define WALL_ENABLED (WALL_DEMO_CALIBRATED && REAR_APPROACH_ELECTRICAL_INTERFACE_VERIFIED)
+#ifndef WALL_REVERSE_OFFSET_US
+#define WALL_REVERSE_OFFSET_US 50
+#endif
+#ifndef WALL_TURN_OFFSET_US
+#define WALL_TURN_OFFSET_US 50
+#endif
+_Static_assert(WALL_REVERSE_OFFSET_US >= 30 && WALL_REVERSE_OFFSET_US <= 75 &&
+               WALL_TURN_OFFSET_US >= 30 && WALL_TURN_OFFSET_US <= 75, "Invalid wall PWM limits");
 
 /*
  * Physical wheel order:
@@ -135,6 +149,8 @@ static const int rotate_cw_sign[MOTOR_COUNT] = {
 };
 
 #define TAG "OT_MOTOR_MAP"
+#define FIRMWARE_VERSION "bench-v5"
+#define REAR_SERIAL_INTERVAL_MS 1000
 
 /* -------------------------------------------------------------------------- */
 /* RUNTIME STATE                                                              */
@@ -192,10 +208,14 @@ static portMUX_TYPE rear_sensor_mux = portMUX_INITIALIZER_UNLOCKED;
 static rear_sensor_state_t rear_sensor = {
     .distance_cm = -1,
     .last_valid_ms = -1,
+    .last_attempt_ms = -1,
+    .latest_cm = -1,
     .valid = false,
     .error = REAR_SENSOR_NOT_CONFIGURED
 };
 static bool rear_sensor_configured = false;
+static wall_demo_t wall_demo;
+static wall_heading_t wall_heading;
 
 static bool control_authorized(httpd_req_t *req);
 
@@ -264,6 +284,9 @@ static void apply_drive_outputs_locked(void)
 static void finish_bench_locked(const char *result)
 {
     if (control_mode == CONTROL_BENCH) {
+        if (!strcmp(bench_action, "WALL_DEMO") && !wall_terminal(wall_demo.phase)) {
+            wall_abort(&wall_demo, result, esp_timer_get_time() / 1000);
+        }
         bench_result = result;
         bench_finished_ms = esp_timer_get_time() / 1000;
         if (bench_end_ms && bench_finished_ms > bench_end_ms) bench_finished_ms = bench_end_ms;
@@ -274,12 +297,70 @@ static void finish_bench_locked(const char *result)
     stop_all_motors_locked();
 }
 
+static bool build_motion_command(const char *name, int out[MOTOR_COUNT]);
+
+static rear_sensor_state_t rear_snapshot(void)
+{
+    portENTER_CRITICAL(&rear_sensor_mux);
+    rear_sensor_state_t sample = rear_sensor;
+    portEXIT_CRITICAL(&rear_sensor_mux);
+    return sample;
+}
+
+static void update_wall_locked(void)
+{
+    rear_sensor_state_t sample = rear_snapshot();
+    int64_t now_us = esp_timer_get_time();
+    int64_t now_ms = now_us / 1000;
+    wall_demo_t next = wall_demo;
+    wall_step(&next, &sample, wall_heading, now_ms, pwm_neutral_confirmed);
+    bool reverse = next.phase == W_REVERSE;
+    if (!reverse && !wall_turning(next.phase)) {
+        stop_all_motors_locked();
+        bench_motors_neutral = pwm_neutral_confirmed;
+        if (!pwm_neutral_confirmed || pwm_fault) {
+            finish_bench_locked("PWM_FAULT");
+            return;
+        }
+        wall_demo = next;
+        if (wall_terminal(next.phase)) {
+            const char *result = next.phase == W_COMPLETE ? "COMPLETED" : next.stop_reason;
+            finish_bench_locked(result);
+        }
+        return;
+    }
+
+    bool clockwise = wall_turn_direction(next.phase) > 0;
+    build_motion_command(reverse ? "reverse" : clockwise ? "cw" : "ccw", drive_command);
+    int scale = bench_ramp(now_ms - next.entered_ms, 100);
+    if (!reverse) {
+        int remaining_mdeg = (next.phase == W_TURN_180 ? WALL_FIRST_TARGET_MDEG :
+            WALL_SECOND_LIMIT_MDEG - WALL_SWEEP_BRAKE_MDEG) - next.progress_mdeg;
+        if (remaining_mdeg < 25000) scale = scale * (500 + remaining_mdeg / 50) / 1000;
+    }
+    for (int i = 0; i < MOTOR_COUNT; ++i) drive_command[i] = drive_command[i] * scale / 1000;
+    drive_offset_us = reverse ? WALL_REVERSE_OFFSET_US : WALL_TURN_OFFSET_US;
+    if (reverse && rear_sensor_fresh(&sample, now_ms) && sample.latest_cm <= WALL_CLEAR_CM)
+        drive_offset_us = drive_offset_us * 3 / 4;
+    bench_motors_neutral = drive_offset_us * scale < 1000;
+    // Track when this specific sweep first produced non-neutral PWM.
+    if (next.phase == W_SEARCH_125 && !bench_motors_neutral && !next.search_motion_started_us)
+        next.search_motion_started_us = now_us;
+    apply_drive_outputs_locked();
+    pwm_neutral_confirmed = bench_motors_neutral && !pwm_fault;
+    wall_demo = next;
+}
+
 static void update_bench_locked(int64_t now)
 {
     bench_execution_t execution = bench_execution(now, bench_end_ms, bench_lease_ms);
     if (execution != BENCH_RUNNING) {
         if (execution == BENCH_WATCHDOG) watchdog_stops++;
         finish_bench_locked(execution == BENCH_WATCHDOG ? "WATCHDOG" : "COMPLETED");
+        return;
+    }
+    if (!strcmp(bench_action, "WALL_DEMO")) {
+        update_wall_locked();
         return;
     }
     bool shiver = bench_end_ms == 0;
@@ -421,33 +502,40 @@ static bool wait_for_echo_level(int level, int64_t deadline_us)
     return true;
 }
 
+static void rear_sensor_record_fault(rear_sensor_error_t error, int64_t trigger_us)
+{
+    portENTER_CRITICAL(&rear_sensor_mux);
+    rear_sensor_fail(&rear_sensor, error);
+    rear_sensor.last_attempt_ms = esp_timer_get_time() / 1000;
+    rear_sensor.trigger_started_us = trigger_us;
+    portEXIT_CRITICAL(&rear_sensor_mux);
+}
+
 static void rear_sensor_sample_once(void)
 {
+    if (gpio_get_level(REAR_ECHO_GPIO) != 0) {
+        rear_sensor_record_fault(REAR_SENSOR_ECHO_STUCK_HIGH, 0);
+        return;
+    }
     gpio_set_level(REAR_TRIGGER_GPIO, 0);
     esp_rom_delay_us(2);
+    int64_t trigger_us = esp_timer_get_time();
     gpio_set_level(REAR_TRIGGER_GPIO, 1);
     esp_rom_delay_us(10);
     gpio_set_level(REAR_TRIGGER_GPIO, 0);
 
-    int64_t now_us = esp_timer_get_time();
-    int64_t deadline_us = now_us + REAR_SENSOR_ECHO_TIMEOUT_US;
-    if (!wait_for_echo_level(1, deadline_us)) {
-        portENTER_CRITICAL(&rear_sensor_mux);
-        rear_sensor_fail(&rear_sensor, REAR_SENSOR_ECHO_TIMEOUT);
-        portEXIT_CRITICAL(&rear_sensor_mux);
+    if (!wait_for_echo_level(1, trigger_us + REAR_SENSOR_RISE_TIMEOUT_US)) {
+        rear_sensor_record_fault(REAR_SENSOR_ECHO_TIMEOUT, trigger_us);
         return;
     }
-
     int64_t pulse_start_us = esp_timer_get_time();
-    if (!wait_for_echo_level(0, deadline_us)) {
-        portENTER_CRITICAL(&rear_sensor_mux);
-        rear_sensor_fail(&rear_sensor, REAR_SENSOR_ECHO_TIMEOUT);
-        portEXIT_CRITICAL(&rear_sensor_mux);
+    if (!wait_for_echo_level(0, pulse_start_us + REAR_SENSOR_ECHO_TIMEOUT_US)) {
+        rear_sensor_record_fault(REAR_SENSOR_ECHO_STUCK_HIGH, trigger_us);
         return;
     }
-
     int pulse_us = (int)(esp_timer_get_time() - pulse_start_us);
     portENTER_CRITICAL(&rear_sensor_mux);
+    rear_sensor.trigger_started_us = trigger_us;
     rear_sensor_record_pulse(&rear_sensor, pulse_us, esp_timer_get_time() / 1000);
     portEXIT_CRITICAL(&rear_sensor_mux);
 }
@@ -455,8 +543,26 @@ static void rear_sensor_sample_once(void)
 static void rear_sensor_task(void *arg)
 {
     (void)arg;
+    int64_t next_report_ms = 0;
     while (true) {
         rear_sensor_sample_once();
+        int64_t now_ms = esp_timer_get_time() / 1000;
+        if (now_ms >= next_report_ms) {
+            next_report_ms = now_ms + REAR_SERIAL_INTERVAL_MS;
+            rear_sensor_state_t sample = rear_snapshot();
+            if (rear_sensor_fresh(&sample, now_ms)) {
+                ESP_LOGI("REAR_SONAR", "valid=yes raw_cm=%d median_cm=%d wall=%s threshold_cm=%d",
+                         sample.latest_cm, sample.distance_cm,
+                         sample.latest_cm <= REAR_WALL_THRESHOLD_CM ? "yes" : "no",
+                         REAR_WALL_THRESHOLD_CM);
+            } else {
+                int64_t age_ms = sample.last_attempt_ms < 0 ? -1 : now_ms - sample.last_attempt_ms;
+                const char *reason = age_ms > REAR_SENSOR_MAX_AGE_MS ? "STALE_READING" :
+                    rear_sensor_error_name(sample.error);
+                ESP_LOGI("REAR_SONAR", "valid=no distance_cm=unavailable status=%s sample_age_ms=%" PRId64,
+                         reason, age_ms);
+            }
+        }
         vTaskDelay(pdMS_TO_TICKS(REAR_SENSOR_SAMPLE_INTERVAL_MS));
     }
 }
@@ -1010,22 +1116,35 @@ static int64_t number(bench_field_t *fields, unsigned count, const char *key)
 
 static esp_err_t bench_snapshot(httpd_req_t *req, const char *id, bool accepted, const char *reason, const char *nonce)
 {
-    char response[1200];
+    char response[1700];
     wifi_ap_record_t info;
     int rssi = esp_wifi_sta_get_ap_info(&info) == ESP_OK ? info.rssi : 0;
-    rear_sensor_state_t rear;
-    portENTER_CRITICAL(&rear_sensor_mux);
-    rear = rear_sensor;
-    portEXIT_CRITICAL(&rear_sensor_mux);
+    rear_sensor_state_t rear = rear_snapshot();
     int64_t now_ms = esp_timer_get_time() / 1000;
     int64_t sensor_age_ms = rear_sensor_age_ms(&rear, now_ms);
     bool sensor_fresh = rear_sensor_fresh(&rear, now_ms);
+    bool sensor_operational = rear_sensor_operational(&rear, now_ms);
+    int64_t sensor_attempt_age_ms = rear.last_attempt_ms < 0 ? -1 : now_ms - rear.last_attempt_ms;
     const char *sensor_error = !rear_sensor_configured ? "NOT_CONFIGURED" :
-        rear.valid && !sensor_fresh ? "STALE_READING" : rear_sensor_error_name(rear.error);
+        sensor_attempt_age_ms > REAR_SENSOR_MAX_AGE_MS ? "STALE_READING" : rear_sensor_error_name(rear.error);
     if (xSemaphoreTake(motor_mutex, pdMS_TO_TICKS(40)) != pdTRUE) {
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Motor controller busy");
     }
     bool active = control_mode == CONTROL_BENCH;
+    bool wall_known = !strcmp(bench_action, "WALL_DEMO");
+    bool wall_active = active && wall_known;
+    const char *rotation_direction = wall_active && wall_tracking_heading(wall_demo.phase) ?
+        (wall_turn_direction(wall_demo.phase) > 0 ? "ROTATE_CLOCKWISE" : "ROTATE_ANTICLOCKWISE") : "NONE";
+    const char *wall_direction = !wall_active || bench_motors_neutral ? "NONE" :
+        wall_demo.phase == W_REVERSE ? "BACKWARD" : rotation_direction;
+    const char *auto_phase = wall_known ? wall_phase_names[wall_demo.phase] : "IDLE";
+    const char *rear_clearance = !sensor_fresh ? sensor_operational ? "NO_RETURN" : "UNKNOWN" :
+        rear.latest_cm < WALL_CRITICAL_CM ? "CRITICAL" : rear.latest_cm <= REAR_WALL_THRESHOLD_CM ?
+        "WALL_DETECTED" : rear.latest_cm <= WALL_CLEAR_CM ? "APPROACHING" : "CLEAR";
+    bool rear_start_ready = sensor_operational && (!sensor_fresh || rear.latest_cm > REAR_WALL_THRESHOLD_CM);
+    const char *wall_ready_reason = !WALL_ENABLED ? "COMMISSIONING_REQUIRED" :
+        !rear_sensor_configured ? "REAR_SENSOR_UNAVAILABLE" :
+        !sensor_operational ? sensor_error : !rear_start_ready ? "REAR_TOO_CLOSE" : "READY";
     int64_t now = esp_timer_get_time() / 1000;
     int lease_remaining = active ? bench_lease_ms - now : 0;
     bool watchdog_armed =
@@ -1034,7 +1153,7 @@ static esp_err_t bench_snapshot(httpd_req_t *req, const char *id, bool accepted,
             (esp_timer_get_time() - last_drive_refresh_us) < (int64_t)DRIVE_WATCHDOG_MS * 1000);
     int64_t elapsed = *bench_request_id ? (active ? now : bench_finished_ms) - bench_started_ms : 0;
     snprintf(response, sizeof(response),
-        "{\"version\":1,\"firmware\":\"bench-v3\",\"device_id\":\"%s\",\"request_id\":\"%s\","
+        "{\"version\":1,\"firmware\":\"" FIRMWARE_VERSION "\",\"device_id\":\"%s\",\"request_id\":\"%s\","
         "\"accepted\":%s,\"reason\":\"%s\",\"ready\":%s,\"boot\":%" PRIu32 ","
         "\"sequence\":%" PRIu32 ",\"uptime_ms\":%" PRId64 ",\"rssi\":%d,\"free_heap\":%" PRIu32 ","
         "\"active\":%s,\"active_command\":\"%s\",\"pattern\":\"%s\","
@@ -1043,7 +1162,12 @@ static esp_err_t bench_snapshot(httpd_req_t *req, const char *id, bool accepted,
         "\"last_request_id\":\"%s\",\"result\":\"%s\",\"stop_result\":\"%s\","
         "\"rear_distance_cm\":%d,\"rear_sensor_valid\":%s,\"rear_wall_detected\":%s,"
         "\"rear_sensor_age_ms\":%" PRId64 ",\"rear_sensor_error\":\"%s\","
-        "\"rear_wall_threshold_cm\":%d,\"wall_approach_enabled\":%s,\"watchdog_armed\":%s}",
+        "\"rear_wall_threshold_cm\":%d,\"rear_sample_age_ms\":%" PRId64 ",\"rear_range_operational\":%s,\"rear_latest_cm\":%d,"
+        "\"auto_phase\":\"%s\",\"rear_clearance\":\"%s\",\"wall_direction\":\"%s\","
+        "\"wall_approach_enabled\":%s,\"wall_ready_reason\":\"%s\",\"watchdog_armed\":%s,"
+        "\"wall_sequence_version\":1,\"first_wall_found\":%s,\"second_wall_found\":%s,\"first_wall_cm\":%d,\"second_wall_cm\":%d,"
+        "\"rotation_direction\":\"%s\",\"rotation_target_deg\":%d,\"rotation_progress_mdeg\":%d,"
+        "\"rotation_status\":\"%s\",\"wall_stop_reason\":\"%s\",\"wall_safety\":\"%s\"}",
         bench_device_id, id, accepted ? "true" : "false", reason,
         (!ota_in_progress && !pwm_fault && control_mode == CONTROL_IDLE) ? "true" : "false",
         bench_boot, bench_sequence, esp_timer_get_time() / 1000, rssi, esp_get_free_heap_size(),
@@ -1054,15 +1178,26 @@ static esp_err_t bench_snapshot(httpd_req_t *req, const char *id, bool accepted,
         ((control_mode == CONTROL_IDLE && pwm_neutral_confirmed) || (active && bench_motors_neutral && !pwm_fault)) ? "true" : "false",
         watchdog_stops, lease_remaining > 0 ? lease_remaining : 0,
         bench_request_id, bench_result, bench_stop_result,
-        rear.distance_cm, sensor_fresh ? "true" : "false",
+        sensor_fresh ? rear.distance_cm : -1, sensor_fresh ? "true" : "false",
         rear_wall_detected(&rear, now_ms, REAR_WALL_THRESHOLD_CM) ? "true" : "false",
         sensor_age_ms, sensor_error, REAR_WALL_THRESHOLD_CM,
-        REAR_APPROACH_ELECTRICAL_INTERFACE_VERIFIED && rear_sensor_configured ? "true" : "false",
-        watchdog_armed ? "true" : "false");
+        sensor_attempt_age_ms, sensor_operational ? "true" : "false", sensor_fresh ? rear.latest_cm : -1,
+        auto_phase, rear_clearance, wall_direction,
+        WALL_ENABLED && rear_sensor_configured ? "true" : "false", wall_ready_reason,
+        watchdog_armed ? "true" : "false",
+        wall_known && wall_demo.first_found ? "true" : "false",
+        wall_known && wall_demo.second_found ? "true" : "false",
+        wall_known && wall_demo.first_found ? wall_demo.first_wall_cm : -1,
+        wall_known && wall_demo.second_found ? wall_demo.second_wall_cm : -1,
+        rotation_direction, wall_known ? wall_demo.target_deg : 0, wall_known ? wall_demo.progress_mdeg : 0,
+        wall_known ? wall_demo.rotation_status : "NONE",
+        wall_known ? wall_demo.stop_reason : "NONE",
+        pwm_fault ? "PWM_FAULT" : wall_known && wall_demo.phase == W_ABORT ? "ABORTED" :
+        wall_active ? "LEASED" : "IDLE");
     xSemaphoreGive(motor_mutex);
     char proof[65];
     if (*nonce) {
-        char message[1400];
+        char message[1850];
         snprintf(message, sizeof(message), "res\n%s\n%s", nonce, response);
         if (!bench_signature(message, proof)) return ESP_FAIL;
         httpd_resp_set_hdr(req, "X-Robot-Proof", proof);
@@ -1103,8 +1238,8 @@ static esp_err_t bench_command_handler(httpd_req_t *req)
     }
     body[received] = 0;
     if (!bench_authorize(req, body, nonce)) return httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
-    bench_field_t fields[14];
-    unsigned count = strlen(body) == received ? bench_parse(body, fields, 14) : 0;
+    bench_field_t fields[16];
+    unsigned count = strlen(body) == received ? bench_parse(body, fields, 16) : 0;
     const char *id = field(fields, count, "request_id", true);
     const char *action = field(fields, count, "action", true);
     if (number(fields, count, "version") != 1 || !*id || strlen(id) >= sizeof(bench_request_id)) {
@@ -1120,6 +1255,10 @@ static esp_err_t bench_command_handler(httpd_req_t *req)
         update_bench_locked(now);
     }
     int64_t sequence = number(fields, count, "sequence");
+    int64_t yaw_mdeg = number(fields, count, "yaw_mdeg");
+    int64_t yaw_age_ms = number(fields, count, "yaw_age_ms");
+    bool heading_ok = yaw_mdeg >= 0 && yaw_mdeg < 360000 &&
+        yaw_age_ms >= 0 && yaw_age_ms <= WALL_HEADING_MAX_AGE_MS / 2;
     bool active_match = control_mode == CONTROL_BENCH && sequence == active_sequence &&
         number(fields, count, "boot") == bench_boot && !strcmp(id, bench_request_id);
     const char *reason = "ACCEPTED";
@@ -1141,17 +1280,21 @@ static esp_err_t bench_command_handler(httpd_req_t *req)
         } else reason = "NO_MATCHING_ROUTINE";
     } else if (!strcmp(action, "HEARTBEAT")) {
         int64_t heartbeat = number(fields, count, "heartbeat");
-        if (active_match && heartbeat > heartbeat_sequence && heartbeat <= UINT32_MAX) {
+        if (active_match && now < bench_lease_ms && heartbeat > heartbeat_sequence && heartbeat <= UINT32_MAX) {
             heartbeat_sequence = heartbeat;
             bench_lease_ms = now + bench_lease_duration_ms;
+            if (!strcmp(bench_action, "WALL_DEMO") && heading_ok) {
+                wall_heading = (wall_heading_t){yaw_mdeg, now, yaw_age_ms, (uint32_t)heartbeat + 1};
+            }
             accepted = true;
         } else reason = "STALE_HEARTBEAT";
     } else {
         const char *pattern = field(fields, count, "pattern", true);
+        bool wall = !strcmp(action, "WALL_DEMO");
         bool shiver = !strcmp(action, "PANIC_SHIVER");
         const char *motion = shiver ?
             (!strcmp(pattern, "LATERAL") ? "right" : !strcmp(pattern, "ROTATIONAL") ? "cw" : NULL) :
-            basic_motion(action);
+            wall ? "reverse" : basic_motion(action);
         int64_t intensity = number(fields, count, "intensity");
         int64_t pulse = number(fields, count, "pulse_ms");
         int64_t neutral = number(fields, count, "neutral_ms");
@@ -1168,15 +1311,29 @@ static esp_err_t bench_command_handler(httpd_req_t *req)
                 (duration <= 600 ? duration : -1)
         };
         int64_t expiry = number(fields, count, "expires_at_ms");
-        if (pwm_fault) reason = "PWM_FAULT";
+        rear_sensor_state_t rear = wall ? rear_snapshot() : (rear_sensor_state_t){0};
+        int64_t sample_now = esp_timer_get_time() / 1000;
+        if (wall && (!WALL_ENABLED || !rear_sensor_configured || intensity != 1)) reason = "WALL_DEMO_UNAVAILABLE";
+        else if (wall && !heading_ok) reason = "WALL_HEADING_UNAVAILABLE";
+        else if (wall && !rear_sensor_operational(&rear, sample_now)) reason = "WALL_REAR_SENSOR_INVALID";
+        else if (wall && rear_sensor_fresh(&rear, sample_now) &&
+                 rear.latest_cm <= REAR_WALL_THRESHOLD_CM) reason = "WALL_START_TOO_CLOSE";
+        else if (pwm_fault) reason = "PWM_FAULT";
         else if (ota_in_progress || control_mode != CONTROL_IDLE) reason = "BUSY";
+        else if (wall && !pwm_neutral_confirmed) reason = "WALL_NEUTRAL_REQUIRED";
         else if (number(fields, count, "boot") != bench_boot || sequence != bench_sequence ||
                  !strcmp(id, bench_request_id) || expiry <= now || expiry > now + 1000) reason = "STALE_COMMAND";
         else if (number(fields, count, "lease_ms") != (shiver ? SHIVER_LEASE_MS : BENCH_LEASE_MS) ||
                  !motion || !bench_valid(limits, shiver)) reason = "INVALID_LIMITS";
         else if (build_motion_command(motion, bench_mix)) {
             bench_limits = limits;
-            bench_action = shiver ? "PANIC_SHIVER" : motion;
+            if (wall) {
+                wall_demo = (wall_demo_t){
+                    .phase = W_REVERSE, .entered_ms = now, .rotation_status = "NONE", .stop_reason = "NONE"
+                };
+                wall_heading = (wall_heading_t){yaw_mdeg, now, yaw_age_ms, 1};
+            }
+            bench_action = wall ? "WALL_DEMO" : shiver ? "PANIC_SHIVER" : motion;
             bench_pattern = shiver ? (!strcmp(pattern, "LATERAL") ? "LATERAL" : "ROTATIONAL") : "NONE";
             strlcpy(bench_request_id, id, sizeof(bench_request_id));
             active_sequence = bench_sequence++;
@@ -1186,7 +1343,7 @@ static esp_err_t bench_command_handler(httpd_req_t *req)
             bench_completed_cycles = 0;
             bench_started_ms = bench_phase_start_ms = now;
             bench_phase_end_ms = now + (shiver ? limits.pulse_ms : limits.duration_ms);
-            bench_end_ms = shiver ? 0 : now + limits.duration_ms;
+            bench_end_ms = (wall || shiver) ? 0 : now + limits.duration_ms;
             bench_lease_duration_ms = shiver ? SHIVER_LEASE_MS : BENCH_LEASE_MS;
             bench_lease_ms = now + bench_lease_duration_ms;
             static const int shiver_offsets[] = {60, 75, 90};
@@ -1418,7 +1575,7 @@ void app_main(void)
     ESP_ERROR_CHECK(psa_crypto_init() == PSA_SUCCESS ? ESP_OK : ESP_FAIL);
     start_web_server();
 
-    ESP_LOGI(TAG, "OVERTHINKER coordinated drive test firmware ready");
+    ESP_LOGI(TAG, "OVERTHINKER firmware %s ready", FIRMWARE_VERSION);
     ESP_LOGI(TAG, "Waiting for hotspot DHCP address; see IP address in serial log");
     ESP_LOGI(TAG, "Drive watchdog: %d ms; default pulse offset: %d us",
              DRIVE_WATCHDOG_MS, DEFAULT_DRIVE_OFFSET_US);

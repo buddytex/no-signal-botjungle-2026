@@ -287,7 +287,8 @@ class OverthinkerViewModel(
     fun submit(
         message: String,
         dispatchHardwareStop: (() -> Boolean)? = null,
-        benchBlocked: Boolean = false
+        benchBlocked: Boolean = false,
+        wallDemoRequested: Boolean = false
     ): Boolean {
         val trimmed = message.trim()
         if (trimmed.isEmpty()) return false
@@ -301,7 +302,8 @@ class OverthinkerViewModel(
             onAccepted = { id, topic ->
                 beginFoodTurn(trimmed, id, topic)
                 admitted = true
-            }
+            },
+            wallDemoRequested = wallDemoRequested
         )
         return admitted
     }

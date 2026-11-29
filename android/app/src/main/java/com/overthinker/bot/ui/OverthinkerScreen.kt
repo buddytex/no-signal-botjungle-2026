@@ -93,7 +93,7 @@ internal fun OverthinkerScreen(
     onForgetBench: () -> Unit,
     onStartBench: (BenchAction, BenchParameters) -> Boolean,
     onCancelBench: () -> Unit,
-    onSubmit: (String) -> Boolean,
+    onSubmit: (String, Boolean) -> Boolean,
     onRetry: () -> Unit,
     onModeSelected: (PersonalityMode) -> Unit,
     onScenarioSelected: (SimulationScenario) -> Unit,
@@ -131,7 +131,9 @@ internal fun OverthinkerScreen(
     var beats by remember { mutableStateOf(emptyList<ExpressionBeat>()) }
     var sequenceId by remember { mutableIntStateOf(0) }
     var pendingBenchAction by remember { mutableStateOf<BenchAction?>(null) }
-    val benchMoving = bench.phase == BenchPhase.STARTING || bench.phase == BenchPhase.SHIVERING
+    var wallDemoArmed by remember { mutableStateOf(false) }
+    var wallDemoTurn by remember { mutableStateOf<Long?>(null) }
+    val benchMoving = bench.running
     var preview by remember { mutableStateOf<FaceExpression?>(null) }
     val safetyPose = OverthinkerExpressionEngine.safetyState(state.diagnostics)
     val lastSafetyEvent = state.diagnostics.events.firstOrNull {
@@ -152,7 +154,11 @@ internal fun OverthinkerScreen(
 
     fun open(destination: CompanionPage) {
         sleeping = false
-        if (destination != CompanionPage.FACE && benchMoving) onCancelBench()
+        if (destination != CompanionPage.FACE) {
+            wallDemoArmed = false
+            wallDemoTurn = null
+            if (benchMoving) onCancelBench()
+        }
         page = destination
     }
 
@@ -186,19 +192,27 @@ internal fun OverthinkerScreen(
         paused = performance.active || speechSettings.isPlaybackBusy || threat != null ||
             bench.blocksConversation || pendingBenchAction != null || safetyPose != null,
         onTranscript = { transcript, stopListening ->
-            if (onSubmit(transcript)) {
+            if (onSubmit(transcript, wallDemoArmed)) {
                 abortOperation()
                 preview = null
-                if (OverthinkerViewModel.isImmediateStop(transcript)) stopListening()
+                if (OverthinkerViewModel.isImmediateStop(transcript)) {
+                    wallDemoArmed = false
+                    wallDemoTurn = null
+                    stopListening()
+                }
             }
         }
     )
 
     fun submit(message: String) {
-        if (onSubmit(message)) {
+        if (onSubmit(message, wallDemoArmed)) {
             abortOperation()
             preview = null
-            if (OverthinkerViewModel.isImmediateStop(message)) listening.stop()
+            if (OverthinkerViewModel.isImmediateStop(message)) {
+                wallDemoArmed = false
+                wallDemoTurn = null
+                listening.stop()
+            }
         }
     }
 
@@ -295,14 +309,44 @@ internal fun OverthinkerScreen(
         }
     }
 
+    LaunchedEffect(wallDemoArmed) {
+        if (wallDemoArmed) {
+            delay(60_000)
+            wallDemoArmed = false
+            wallDemoTurn = null
+        }
+    }
+    LaunchedEffect(resumed, bench.connected, bench.phase, safetyPose, freshSafetyEvent,
+        performance.id, performance.active, performance.completed, wallDemoArmed) {
+        if (!wallDemoArmed) return@LaunchedEffect
+        if (!resumed || !bench.connected || benchMoving || bench.phase == BenchPhase.STOPPING ||
+            safetyPose != null || freshSafetyEvent
+        ) {
+            wallDemoArmed = false
+            wallDemoTurn = null
+        } else if (performance.active && performance.wallDemoRequested && wallDemoTurn == null) {
+            wallDemoTurn = performance.id
+        } else if (!performance.active && wallDemoTurn != null) {
+            val start = performance.completed && performance.id == wallDemoTurn
+            wallDemoArmed = false
+            wallDemoTurn = null
+            if (start) onStartBench(BenchAction.WALL_DEMO, BenchParameters())
+        }
+    }
+
     pendingBenchAction?.let { action ->
         ConfirmBenchDemo(
             action,
             ready = bench.connected && bench.telemetry?.ready == true && !benchMoving &&
-                !performance.active && bench.phase != BenchPhase.STOPPING && safetyPose == null && !freshSafetyEvent,
+                !performance.active && bench.phase != BenchPhase.STOPPING && safetyPose == null && !freshSafetyEvent &&
+                (action != BenchAction.WALL_DEMO || bench.telemetry?.wallDemoReady == true),
             onDismiss = { pendingBenchAction = null },
             onStart = { parameters ->
-                if (onStartBench(action, parameters)) {
+                if (action == BenchAction.WALL_DEMO || onStartBench(action, parameters)) {
+                    if (action == BenchAction.WALL_DEMO) {
+                        wallDemoTurn = null
+                        wallDemoArmed = true
+                    }
                     abortOperation()
                     preview = null
                     reaction = null
@@ -313,15 +357,23 @@ internal fun OverthinkerScreen(
         )
     }
 
+    val wallPose = when {
+        bench.phase == BenchPhase.STARTING && performance.wallDemoRequested && performance.completed ->
+            FaceExpression.SUSPICIOUS
+        bench.phase == BenchPhase.WALL_RUNNING || bench.phase == BenchPhase.RECOVERING ->
+            OverthinkerExpressionEngine.wallFace(bench.telemetry?.autoPhase)
+        else -> null
+    }
     val expression = OverthinkerExpressionEngine.priorityFace(
         safetyAlert = safetyAlertEvent || safetyPose != null || reaction == FaceExpression.ALERT,
         phase = bench.phase,
         panicDemo = bench.panicDemo,
-        performance = performance.expression
+        performance = wallPose ?: performance.expression
     ) ?: operationPose ?: stage?.expression ?: beat ?: preview ?: reaction
         ?: when {
             state.loading -> FaceExpression.OVERTHINKING
             sleeping -> FaceExpression.SLEEPING
+            talking && !benchMoving -> FaceExpression.SPEAKING
             performance.topic != null -> FaceExpression.IDLE
             else -> FaceExpression.fromEmotion(state.emotion)
         }
@@ -395,8 +447,11 @@ internal fun OverthinkerScreen(
                         fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                     Text(
                         when {
+                            benchMoving && bench.telemetry?.activeCommand == "WALL_DEMO" ->
+                                "Wall demo · ${bench.telemetry?.autoPhase?.replace('_', ' ')}"
                             benchMoving -> "Bench demo · ${bench.telemetry?.completedCycles ?: 0} cycles complete"
                             performance.simulatedWall -> "Simulated wall inspection"
+                            wallDemoArmed -> "Wall demo armed · say a food topic"
                             listening.enabled -> listening.status.label
                             talking -> "Speaking"
                             state.loading -> "Overthinking…"
@@ -418,6 +473,12 @@ internal fun OverthinkerScreen(
                     } else if (threat == null) {
                         TextButton(onClick = { startOperation(OverthinkerExpressionEngine.demoThreat) },
                             enabled = safetyPose == null && !performance.active) { Text("Operation demo", color = faceText) }
+                    }
+                    if (wallDemoArmed) {
+                        TextButton(onClick = {
+                            wallDemoArmed = false
+                            wallDemoTurn = null
+                        }) { Text("Disarm wall demo", color = faceText) }
                     }
                     if (!benchMoving) {
                         TextButton(onClick = { pendingBenchAction = BenchAction.PANIC_SHIVER }, enabled = !performance.active) {
@@ -547,7 +608,7 @@ internal fun OverthinkerScreen(
                                         Text("Wheels-lifted movement checks", color = White)
                                         Row(Modifier.horizontalScroll(rememberScrollState())) {
                                             BenchAction.entries.filter {
-                                                it != BenchAction.HEARTBEAT && it != BenchAction.CANCEL && it != BenchAction.STOP
+                                                it !in setOf(BenchAction.HEARTBEAT, BenchAction.CANCEL, BenchAction.STOP, BenchAction.WALL_DEMO)
                                             }.forEach { action ->
                                                 TextButton(onClick = { pendingBenchAction = action }) {
                                                     Text(action.name.replace('_', ' '))
@@ -555,6 +616,10 @@ internal fun OverthinkerScreen(
                                             }
                                         }
                                     }
+                                    TextButton(
+                                        onClick = { pendingBenchAction = BenchAction.WALL_DEMO },
+                                        enabled = bench.connected && bench.telemetry?.wallDemoReady == true && !performance.active
+                                    ) { Text("Arm food-triggered wall demo") }
                                     StatusStrip(state.emotion, state.decision, state.confidence)
                                     InnerMonologuePanel(state.innerMonologue)
                                     SimulationPanel(state.selectedScenario) { scenario ->
@@ -574,7 +639,7 @@ internal fun OverthinkerScreen(
                                     EngineeringStatusPanel(
                                         diagnostics = state.diagnostics,
                                         emotion = performance.emotion?.name ?: state.emotion,
-                                        expression = performance.expression ?: expression,
+                                        expression = expression,
                                         performance = performance,
                                         bench = bench,
                                         speechSpeaking = speechSettings.isSpeaking,

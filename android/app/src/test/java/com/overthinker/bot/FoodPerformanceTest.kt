@@ -214,6 +214,41 @@ class FoodPerformanceTest {
     }
 
     @Test
+    fun authorizedWallTurnCompletesOnlyAfterConclusionPlayback() = runBlocking {
+        val director = BehaviourDirector(this, wait = { yield() })
+        val phases = mutableListOf<PerformancePhase>()
+        val conclusionStarted = CompletableDeferred<String>()
+        val conclusionFinished = CompletableDeferred<Boolean>()
+        director.setSpeech(PerformanceSpeech { text, _ ->
+            val phase = director.state.value.phase
+            phases.add(phase)
+            if (phase == PerformancePhase.CONCLUSION) {
+                conclusionStarted.complete(text)
+                conclusionFinished.await()
+            } else true
+        })
+        val id = director.begin(apple, wallDemoRequested = true)!!
+        director.perform(id, performance)
+        assertEquals(performance.conclusion, withTimeout(2_000) { conclusionStarted.await() })
+        assertFalse(director.state.value.completed)
+        conclusionFinished.complete(true)
+        withTimeout(2_000) { while (director.state.value.active) yield() }
+        assertEquals(id, director.state.value.id)
+        assertTrue(director.state.value.completed)
+        assertFalse(phases.contains(PerformancePhase.RECOVERY))
+        assertFalse(phases.contains(PerformancePhase.WALL_INSPECTION))
+    }
+
+    @Test
+    fun failedConclusionSpeechNeverCompletesWallTurn() = runBlocking {
+        val director = BehaviourDirector(this, wait = { yield() })
+        director.setSpeech(PerformanceSpeech { _, _ -> director.state.value.phase != PerformancePhase.CONCLUSION })
+        director.perform(director.begin(apple, wallDemoRequested = true)!!, performance)
+        withTimeout(2_000) { while (director.state.value.active) yield() }
+        assertFalse(director.state.value.completed)
+    }
+
+    @Test
     fun stopInEachPhaseAndValidationFailurePreventFurtherBeats() = runBlocking {
         for (target in listOf(PerformancePhase.RESPONSE, PerformancePhase.REACTION, PerformancePhase.WALL_INSPECTION)) {
             val director = BehaviourDirector(this, wait = { yield() })

@@ -1,6 +1,7 @@
 package com.overthinker.bot.hardware.esp32
 
 import com.google.gson.annotations.SerializedName
+import com.overthinker.bot.hardware.sensors.WallHeading
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -8,7 +9,7 @@ enum class ShiverPattern { LATERAL, ROTATIONAL }
 
 enum class BenchAction {
     PANIC_SHIVER, FORWARD, BACKWARD, STRAFE_LEFT, STRAFE_RIGHT,
-    ROTATE_CLOCKWISE, ROTATE_ANTICLOCKWISE, HEARTBEAT, CANCEL, STOP
+    ROTATE_CLOCKWISE, ROTATE_ANTICLOCKWISE, WALL_DEMO, HEARTBEAT, CANCEL, STOP
 }
 
 data class BenchParameters(
@@ -52,8 +53,13 @@ internal data class BenchRequest(
     @SerializedName("neutral_ms") val neutralMs: Int? = null,
     @SerializedName("duration_ms") val durationMs: Int? = null,
     val heartbeat: Long? = null,
-    val version: Int = 1
+    val version: Int = 1,
+    @SerializedName("yaw_mdeg") val yawMilliDegrees: Int? = null,
+    @SerializedName("yaw_age_ms") val yawAgeMs: Int? = null
 ) {
+    fun withHeading(heading: WallHeading?) = copy(
+        yawMilliDegrees = heading?.milliDegrees, yawAgeMs = heading?.ageMs
+    )
     companion object {
         fun start(id: String, action: BenchAction, status: BenchTelemetry, p: BenchParameters) =
             BenchRequest(
@@ -99,5 +105,26 @@ data class BenchTelemetry(
     @SerializedName("rear_sensor_error") val rearSensorError: String = "UNAVAILABLE",
     @SerializedName("rear_wall_threshold_cm") val rearWallThresholdCm: Int = 35,
     @SerializedName("wall_approach_enabled") val wallApproachEnabled: Boolean = false,
-    @SerializedName("watchdog_armed") val watchdogArmed: Boolean = false
-)
+    @SerializedName("watchdog_armed") val watchdogArmed: Boolean = false,
+    @SerializedName("auto_phase") val autoPhase: String? = null,
+    @SerializedName("rear_clearance") val rearClearance: String? = null,
+    @SerializedName("wall_direction") val wallDirection: String? = null,
+    @SerializedName("wall_sequence_version") val wallSequenceVersion: Int = 0,
+    @SerializedName("wall_ready_reason") val wallReadyReason: String? = null,
+    @SerializedName("rear_range_operational") val rearRangeOperational: Boolean = false,
+    @SerializedName("rear_sample_age_ms") val rearSampleAgeMs: Long = -1,
+    @SerializedName("rear_latest_cm") val rearLatestCm: Int = -1,
+    @SerializedName("first_wall_found") val firstWallFound: Boolean = false,
+    @SerializedName("second_wall_found") val secondWallFound: Boolean = false,
+    @SerializedName("first_wall_cm") val firstWallCm: Int = -1,
+    @SerializedName("second_wall_cm") val secondWallCm: Int = -1,
+    @SerializedName("rotation_direction") val rotationDirection: String? = null,
+    @SerializedName("rotation_target_deg") val rotationTargetDegrees: Int = 0,
+    @SerializedName("rotation_progress_mdeg") val rotationProgressMilliDegrees: Int = 0,
+    @SerializedName("rotation_status") val rotationStatus: String? = null,
+    @SerializedName("wall_stop_reason") val wallStopReason: String? = null,
+    @SerializedName("wall_safety") val wallSafety: String? = null
+) {
+    val wallDemoReady get() = wallSequenceVersion == 1 && ready && motorNeutral &&
+        wallApproachEnabled && rearRangeOperational && wallReadyReason == "READY"
+}

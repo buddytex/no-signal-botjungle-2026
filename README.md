@@ -4,7 +4,7 @@
 
 OVERTHINKER is an experimental Android-and-ESP32 robotics project that pairs a conversational character with a four-wheel robot prototype. The Android app gives it a face, voice, and performance state; a separately guarded ESP32 bench controller provides authenticated, bounded motor commands and rear-ultrasonic telemetry.
 
-> **Prototype, not autopilot.** Conversation, emotion, food responses, and Gemini output never grant movement permission. Autonomous movement and wall approach are disabled. Physical demos require explicit operator authorization and must not be treated as a certified safety system.
+> **Prototype, not autopilot.** Conversation, emotion, food responses, and Gemini output never grant movement permission. The food-triggered wall demo ships with floor movement disabled until hardware commissioning. Physical demos require explicit operator authorization and must not be treated as a certified safety system.
 
 <p align="center">
   <img src="media/Corner_3d_view.jpeg" alt="OVERTHINKER robot prototype, three-quarter view" width="720">
@@ -12,6 +12,7 @@ OVERTHINKER is an experimental Android-and-ESP32 robotics project that pairs a c
 
 <p align="center">
   <strong>See the project in action</strong><br>
+  <a href="https://youtu.be/K6gMRWMdavM">▶ Full demo video (YouTube)</a> ·
   <a href="media/Conversation_Demo.mp4">▶ Conversation demo</a> ·
   <a href="media/Wake_up.mp4">▶ Wake-up demo</a> ·
   <a href="media/operation_mode.mp4">▶ Operation-mode demo</a> ·
@@ -19,6 +20,8 @@ OVERTHINKER is an experimental Android-and-ESP32 robotics project that pairs a c
 </p>
 
 <p align="center">
+  <a href="https://youtu.be/K6gMRWMdavM">Demo video</a> ·
+  <a href="ARCHITECTURE.md">Architecture</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#project-tour">Project tour</a> ·
   <a href="#safety-first">Safety</a> ·
@@ -30,7 +33,7 @@ OVERTHINKER is an experimental Android-and-ESP32 robotics project that pairs a c
 OVERTHINKER explores a simple idea: a robot can feel expressive without pretending that expression is evidence of physical action. It combines a conversational Android character with an experimental mobile-robot platform:
 
 - **A character on Android:** a Jetpack Compose dashboard, animated face, typed and spoken input, conversation, inner monologue, and Android text-to-speech.
-- **A controlled performance pipeline:** validated responses feed a single performance-state owner. The face keeps its selected expression while speech plays; speech does not animate the mouth or choose the next emotion.
+- **A controlled performance pipeline.** Validated responses feed one performance-state owner. Narration keeps the selected emotional face throughout each line. Standalone speech can use the speaking pose.
 - **A separately authorized bench link:** Android pairs with an ESP32 and uses signed telemetry plus typed, authenticated commands. This is separate from the conversation pipeline.
 - **An experimental four-wheel base:** ESP32 firmware applies the established mixer and motor inversion mapping. Command telemetry represents requested/controller output state, not measured wheel movement.
 - **Rear-ultrasonic software support:** firmware sampling and signed telemetry are implemented, but the sensor interface and physical installation have not been verified. Wall approach remains disabled.
@@ -51,6 +54,12 @@ The supplied photographs show the prototype from several angles, including its e
     <td align="center"><img src="media/Rear_view.jpeg" alt="Rear of the robot with ultrasonic module visible" width="420"><br><sub>Rear view and sensor mounting</sub></td>
   </tr>
 </table>
+
+### Demo video
+
+The full demonstration is on YouTube: [https://youtu.be/K6gMRWMdavM](https://youtu.be/K6gMRWMdavM).
+For the complete architecture, protocol and implementation-status reference, see
+[ARCHITECTURE.md](./ARCHITECTURE.md).
 
 ### Demo clips
 
@@ -85,6 +94,8 @@ flowchart LR
 
 Conversation and physical control are intentionally separate paths. Gemini output is validated for the Android experience and can select only predefined performances; it is never converted into raw GPIO, PWM, or arbitrary motor instructions. A motor command can originate only from the explicit bench-control surface after its authorization checks.
 
+The wired Gemini turn is currently admitted by the local food-topic detector: a message must match the food vocabulary (or be a general food question) to start a request, and non-food input does not reach the model. See [ARCHITECTURE.md](./ARCHITECTURE.md#conversation-scope-important-implementation-boundary) for the exact admission rules and the full protocol/safety reference.
+
 ### Android application
 
 The Android project is in [`android/`](./android/), with deeper setup and architecture notes in the [Android README](./android/README.md) and [setup guide](./android/OVERTHINKER_SETUP.md).
@@ -115,6 +126,17 @@ The four RC-PWM outputs use the existing mapping:
 
 The established output configuration is **50 Hz PWM** with **1500 μs neutral**. The firmware retains the motor mixer, ramps, neutral transitions, command heartbeat/lease, watchdog, STOP handling, authenticated OTA flow, and legacy bench functions. Firmware must not be deployed as part of ordinary app verification.
 
+## Facial expressions
+
+The Compose face maps eyes and mouth to the same active expression. Idle has a
+short neutral mouth. Happy curves upward at the corners, listening is slightly
+open, thinking is pursed and asymmetric, and confusion has a wavy contour.
+Anxiety has a shallow, trembling frown. Fear and panic have wider apertures and
+rapid tremor. Sadness has a downturned mouth, surprise has a near-circular gasp,
+and recovery eases toward neutral. The standalone speaking pose follows TTS
+activity when an emotional pose has lower priority. Narration, panic shivering,
+and safety alerts retain their own face during speech.
+
 ## Rear sensor and telemetry
 
 The firmware includes a dedicated, lower-priority FreeRTOS sampling task for the rear ultrasonic sensor:
@@ -123,30 +145,30 @@ The firmware includes a dedicated, lower-priority FreeRTOS sampling task for the
 | --- | --- |
 | Echo | GPIO32 |
 | Trigger | GPIO33 |
-| Echo wait bound | 30 ms |
-| Sampling interval | 250 ms |
-| Reading freshness limit | 750 ms |
+| Echo wait bounds | 5 ms to rise, then 45 ms to fall |
+| Delay between measurements | 75 ms |
+| Reading freshness limit | 250 ms |
 | Noise filtering | Median of three samples |
 | Default wall threshold | 35 cm |
 
-The authenticated, signed `/api/v1/status` response includes rear distance, validity, wall-detection state, reading age, sensor error, and threshold. Android's telemetry model accepts older responses compatibly and shows reported values as controller telemetry—not as proof of accurate physical distance.
+The authenticated, signed `/api/v1/status` response includes rear distance, validity, clearance band, reading age, sensor error, and threshold. It also reports wall-demo phase and commanded direction. Android accepts older v1 responses and labels PWM state as controller output.
 
-### Electrical and physical status: not verified
+### Electrical and physical commissioning
 
 The supplied rear-view photograph shows a module with an **HC-SR04 marking**. That visual label alone does not verify the exact module variant, its Echo output voltage, level shifting, pin wiring, or safe operation with this ESP32 installation. **Do not connect Echo to GPIO32 until the exact sensor documentation or a direct measurement confirms the output voltage.** ESP32 GPIO is not 5 V tolerant; a 5 V Echo signal requires a suitable divider or level shifter.
 
-Sensor orientation and mounting, chassis footprint, sensor offset, latency, stopping margin, and actual wall-detection behavior have not been measured. Consequently, physical wall approach is disabled in firmware and is not exposed as an app action. Host tests validate software fail-stop decisions only; they do not establish safe real-world stopping distance.
+After the spoken conclusion, the commissioned `WALL_DEMO` reverses to the first rear return, measures a 180° turn using the mounted phone, pauses at neutral PWM, then searches in the opposite direction for up to 125°. The sequence requires explicit operator authorization. See the [firmware guide](overthinker_motor_mapper/README.md#food-triggered-wall-demo) for calibration, telemetry, and operation. Sensor orientation, chassis offset, latency, braking distance, and swept clearance still require physical verification.
 
 ## Safety first
 
-- **Autonomous movement is disabled.** A conversation or emotion transition cannot arm or authorize motors.
+- **Ordinary conversations remain stationary.** An operator must arm the wall demo for one food performance.
 - **Physical movement remains explicitly operator-authorized.** The app uses typed protocol actions and the firmware retains its command validation, leases/heartbeats, ramps, watchdog, and STOP behavior.
 - **PANIC_SHIVER is continuous while authorized and leased.** It is interrupted by STOP, cancellation, a fault, or lease/watchdog expiry. The fearful expression is presentation state, not evidence that the motors are moving.
 - **Safety state takes priority over performance.** STOP, fault, stale/invalid sensor data, watchdog expiry, and communication loss must not be hidden by theatrical state.
-- **Wall approach is disabled.** It must not be inferred from proximity telemetry or enabled before all sensor, electrical, geometry, authorization, and stopping-envelope prerequisites are physically verified.
+- **Wall motion defaults to disabled.** Enable it only after verifying the sensor, electrical interface, geometry, and stopping margin.
 - **Telemetry reports commands, not odometry.** No wheel encoders or equivalent movement feedback are claimed, so the project does not report measured speed, position, or distance traveled.
 - **Software STOP is not a hardware emergency stop.** Keep an independent physical power cutoff available during any authorized bench testing.
-- **Do not test with wheels on the floor.** Any authorized motor bench check should use a securely lifted chassis, clear wheels, and a reachable physical cutoff. This repository's ordinary build/test commands do not run motors or deploy firmware.
+- **Start with the wheels lifted.** Use a securely lifted chassis and a reachable physical cutoff for bench checks. The firmware guide describes the separate commissioning steps for supervised floor trials.
 
 These safeguards are engineering controls for an experimental prototype, not a safety certification.
 
@@ -223,6 +245,7 @@ Tests cover selected expression behavior independent of speech, performance stat
 | [`overthinker_motor_mapper/`](./overthinker_motor_mapper/) | PlatformIO ESP-IDF firmware, typed bench protocol, rear ultrasonic sampling, and host tests |
 | [`media/`](./media/) | Supplied prototype photos and demo video clips used on this page |
 | [`esp32/firmware/`](./esp32/firmware/) | Separate experimental Arduino controller; not the Android bench protocol |
+| [`ARCHITECTURE.md`](./ARCHITECTURE.md) | Detailed system architecture, protocol, safety model and implementation-status reference |
 | [`PROJECT_SUBMISSION.md`](./PROJECT_SUBMISSION.md) | Project/buildathon submission information |
 
 The Arduino controller and PlatformIO bench controller are distinct prototypes. Keep credentials and local configuration out of source control; see each project's documentation before building.
