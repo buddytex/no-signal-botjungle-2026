@@ -16,6 +16,7 @@ OVERTHINKER is an experimental Android-and-ESP32 robotics project that pairs a c
   <a href="media/Conversation_Demo.mp4">▶ Conversation demo</a> ·
   <a href="media/Wake_up.mp4">▶ Wake-up demo</a> ·
   <a href="media/operation_mode.mp4">▶ Operation-mode demo</a> ·
+  <a href="media/movement.mp4">▶ Movement clip</a> ·
   <a href="media/panic.mp4">▶ Panic demo</a>
 </p>
 
@@ -53,6 +54,9 @@ The supplied photographs show the prototype from several angles, including its e
     <td align="center"><img src="media/Internal.jpeg" alt="Electronics inside the robot enclosure" width="420"><br><sub>Internal electronics</sub></td>
     <td align="center"><img src="media/Rear_view.jpeg" alt="Rear of the robot with ultrasonic module visible" width="420"><br><sub>Rear view and sensor mounting</sub></td>
   </tr>
+  <tr>
+    <td align="center" colspan="2"><img src="media/face.jpeg" alt="OVERTHINKER face rendered on the mounted phone" width="620"><br><sub>Face display with the operator control row</sub></td>
+  </tr>
 </table>
 
 ### Demo video
@@ -70,6 +74,7 @@ The video files below are included in [`media/`](./media/). Open a link to play 
 | Conversation demo | [▶ Conversation_Demo.mp4](./media/Conversation_Demo.mp4) |
 | Wake-up demo | [▶ Wake_up.mp4](./media/Wake_up.mp4) |
 | Operation-mode demo | [▶ operation_mode.mp4](./media/operation_mode.mp4) |
+| Movement clip | [▶ movement.mp4](./media/movement.mp4) |
 | Panic demo | [▶ panic.mp4](./media/panic.mp4) |
 
 ## How the software fits together
