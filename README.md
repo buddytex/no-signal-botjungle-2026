@@ -255,18 +255,4 @@ Tests cover selected expression behavior independent of speech, performance stat
 
 The Arduino controller and PlatformIO bench controller are distinct prototypes. Keep credentials and local configuration out of source control; see each project's documentation before building.
 
-## Current status
-
-| Area | Status |
-| --- | --- |
-| Android conversation, response validation, speech, and face | Implemented; live Gemini service availability depends on the configured key/account |
-| Performance state owner and stationary emotion performances | Implemented and covered by unit tests |
-| Secure Android-to-ESP32 pairing and typed authenticated commands | Implemented; requires local credentials and a trusted isolated network |
-| Motor mixing, lease/heartbeat, watchdog, ramps, and STOP | Implemented in firmware; physical behavior is not certified |
-| Rear ultrasonic sampling and signed telemetry | Implemented in software; electrical interface and physical readings are unverified |
-| Autonomous movement | Disabled |
-| Wall approach | Disabled |
-| Physical movement/safe stopping distance | Not verified |
-| Hardware emergency stop | Must be independently provided and physically verified |
-
 For detailed Android setup and limitations, see the [Android README](./android/README.md). For firmware and protocol details, see the [ESP32 bench-controller README](./overthinker_motor_mapper/README.md).
