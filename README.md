@@ -7,7 +7,7 @@ OVERTHINKER is an experimental Android-and-ESP32 robotics project that pairs a c
 > **Prototype, not autopilot.** Conversation, emotion, food responses, and Gemini output never grant movement permission. The food-triggered wall demo ships with floor movement disabled until hardware commissioning. Physical demos require explicit operator authorization and must not be treated as a certified safety system.
 
 <p align="center">
-  <img src="media/Corner_3d_view.jpeg" alt="OVERTHINKER robot prototype, three-quarter view" width="720">
+  <img src="media/Corner_3d_view2.jpeg" alt="OVERTHINKER robot prototype, three-quarter view" width="720">
 </p>
 
 <p align="center">
@@ -46,7 +46,7 @@ The supplied photographs show the prototype from several angles, including its e
 
 <table>
   <tr>
-    <td align="center"><img src="media/Corner_3d_view2.jpeg" alt="OVERTHINKER prototype, angled view" width="420"><br><sub>Angled view</sub></td>
+    <td align="center"><img src="media/Corner_3d_view.jpeg" alt="OVERTHINKER prototype, low front-corner view" width="420"><br><sub>Front corner view</sub></td>
     <td align="center"><img src="media/Top_view.jpeg" alt="OVERTHINKER prototype, top view" width="420"><br><sub>Top view</sub></td>
   </tr>
   <tr>
